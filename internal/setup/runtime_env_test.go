@@ -231,6 +231,115 @@ func TestWriteManagedEnvSharesOwnershipAcrossSymlinkedParent(t *testing.T) {
 	}
 }
 
+func TestSetEnvAssignmentsReplacesAppendsAndPreservesOtherLines(t *testing.T) {
+	t.Setenv("GTL_HOME", filepath.Join(t.TempDir(), "gtl-home"))
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("# comment\nKEEP=1\nREPLACE=old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetEnvAssignments(dir, ".env", "env_file.seed_from", map[string]string{"REPLACE": "new", "ADDED": "x"}); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# comment\nKEEP=1\nREPLACE=\"new\"\nADDED=\"x\"\n"
+	if got := string(contents); got != want {
+		t.Errorf("env file = %q, want %q", got, want)
+	}
+	info, err := os.Stat(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("env file mode = %o, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestSetEnvAssignmentsCreatesFileAndNestedDir(t *testing.T) {
+	t.Setenv("GTL_HOME", filepath.Join(t.TempDir(), "gtl-home"))
+	dir := t.TempDir()
+	if err := SetEnvAssignments(dir, "config/.env.local", "env_file.path", map[string]string{"FOO": "bar"}); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(dir, "config", ".env.local"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(contents); got != "FOO=\"bar\"\n" {
+		t.Errorf("env file = %q", got)
+	}
+}
+
+func TestSetEnvAssignmentsDoesNotClaimOwnership(t *testing.T) {
+	t.Setenv("GTL_HOME", filepath.Join(t.TempDir(), "gtl-home"))
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env.local")
+	if err := SetEnvAssignments(dir, ".env.local", "env_file.path", map[string]string{"USER_KEY": "mine"}); err != nil {
+		t.Fatal(err)
+	}
+	// A later managed sync that no longer includes USER_KEY must leave it alone.
+	if err := writeManagedEnv(envPath, map[string]string{"PORT": "3000"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeManagedEnv(envPath, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "USER_KEY=\"mine\"\n") {
+		t.Errorf("user assignment removed by managed sync: %q", contents)
+	}
+	if strings.Contains(string(contents), "PORT=") {
+		t.Errorf("managed assignment not removed: %q", contents)
+	}
+}
+
+func TestSeedEnvFileFallsBackToDotEnvWhenSeedMissing(t *testing.T) {
+	mainRepo := t.TempDir()
+	pc := config.LoadProjectConfig(mainRepo) // default seed_from: .env.local
+	if err := os.WriteFile(filepath.Join(mainRepo, ".env"), []byte("A=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := SeedEnvFile(mainRepo, pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != ".env" {
+		t.Errorf("SeedEnvFile() = %q, want .env fallback", got)
+	}
+	if err := os.WriteFile(filepath.Join(mainRepo, ".env.local"), []byte("B=2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = SeedEnvFile(mainRepo, pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != ".env.local" {
+		t.Errorf("SeedEnvFile() = %q, want configured .env.local", got)
+	}
+}
+
+func TestSetEnvAssignmentsRefusesSymlinkedFile(t *testing.T) {
+	t.Setenv("GTL_HOME", filepath.Join(t.TempDir(), "gtl-home"))
+	dir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "elsewhere.env")
+	if err := os.WriteFile(target, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	err := SetEnvAssignments(dir, ".env", "env_file.seed_from", map[string]string{"FOO": "bar"})
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected symlink refusal, got %v", err)
+	}
+}
+
 func TestResolveRuntimeEnvRouterTokensMatchSetup(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)

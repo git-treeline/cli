@@ -116,6 +116,69 @@ func writeManagedEnv(envPath string, vars map[string]string) error {
 }
 
 func writeManagedEnvRoot(root *os.Root, name, envPath string, vars map[string]string) error {
+	return withEnvFile(root, name, envPath, func() error {
+		return writeManagedEnvLocked(root, name, envPath, vars)
+	})
+}
+
+// SetEnvAssignments writes user-supplied assignments into the env file at
+// relative under dir, replacing an existing line for each key and appending
+// the rest. Unlike the managed writer it records no ownership, so a later
+// template sync never removes these keys.
+func SetEnvAssignments(dir, relative, field string, vars map[string]string) error {
+	root, err := openRoot(dir, field)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	name, err := containedRootName(root, relative, field, false)
+	if err != nil {
+		return err
+	}
+	envPath := filepath.Join(dir, name)
+	return withEnvFile(root, name, envPath, func() error {
+		data, mode, fileExists, err := readManagedEnvFile(root, name, envPath)
+		if err != nil {
+			return fmt.Errorf("reading env file: %w", err)
+		}
+		content := string(data)
+		for _, key := range sortedEnvKeys(vars) {
+			content = replaceOrAppendEnvAssignment(content, key, vars[key])
+		}
+		return writeEnvContentIfChanged(root, name, data, mode, fileExists, content)
+	})
+}
+
+// SeedEnvFile returns the main-repo-relative env file new worktrees are copied
+// from: env_file.seed_from when it exists, otherwise the .env fallback. It is
+// the same choice first provisioning makes, so a value written there is the
+// one a new worktree inherits.
+func SeedEnvFile(mainRepo string, pc *config.ProjectConfig) (string, error) {
+	root, err := openRoot(mainRepo, "env_file.seed_from")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	return seedEnvName(root, pc)
+}
+
+func seedEnvName(mainRoot *os.Root, pc *config.ProjectConfig) (string, error) {
+	name, err := containedRootName(mainRoot, pc.EnvFileSource(), "env_file.seed_from", true)
+	if err != nil {
+		return "", err
+	}
+	if _, err := mainRoot.Stat(name); err == nil {
+		return name, nil
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("checking env_file.seed_from %q within main repository: %w", pc.EnvFileSource(), err)
+	}
+	return containedRootName(mainRoot, ".env", "env_file fallback", true)
+}
+
+// withEnvFile prepares an env file for a locked read-modify-write: it creates
+// the parent directory, refuses to write through a symlinked file, and holds
+// the per-file lock while fn runs.
+func withEnvFile(root *os.Root, name, envPath string, fn func() error) error {
 	if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 		return fmt.Errorf("creating env file directory: %w", err)
 	}
@@ -124,9 +187,7 @@ func writeManagedEnvRoot(root *os.Root, name, envPath string, vars map[string]st
 	} else if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("checking env file: %w", err)
 	}
-	return withManagedEnvLock(envPath, func() error {
-		return writeManagedEnvLocked(root, name, envPath, vars)
-	})
+	return withManagedEnvLock(envPath, fn)
 }
 
 func writeManagedEnvLocked(root *os.Root, name, envPath string, vars map[string]string) error {
@@ -155,17 +216,25 @@ func writeManagedEnvLocked(root *os.Root, name, envPath string, vars map[string]
 		content = replaceOrAppendEnvAssignment(content, key, vars[key])
 	}
 
-	// A no-op must leave an already-private env file alone so file watchers do
-	// not treat a refresh as an application change. A broader existing file is
-	// atomically replaced even when its contents are unchanged, avoiding a
-	// path-based chmod that could follow a swapped symlink.
+	if err := writeEnvContentIfChanged(root, name, data, mode, fileExists, content); err != nil {
+		return err
+	}
+	if err := saveManagedEnvState(envPath, managedEnvState{Assignments: managedEnvAssignmentHashes(vars)}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// writeEnvContentIfChanged atomically replaces the env file with content. A
+// no-op must leave an already-private env file alone so file watchers do not
+// treat a refresh as an application change. A broader existing file is
+// atomically replaced even when its contents are unchanged, avoiding a
+// path-based chmod that could follow a swapped symlink.
+func writeEnvContentIfChanged(root *os.Root, name string, data []byte, mode os.FileMode, fileExists bool, content string) error {
 	if content != string(data) || (!fileExists && content != "") || (fileExists && mode != platform.PrivateFileMode) {
 		if err := atomicWriteRoot(root, name, []byte(content), platform.PrivateFileMode); err != nil {
 			return fmt.Errorf("writing env file: %w", err)
 		}
-	}
-	if err := saveManagedEnvState(envPath, managedEnvState{Assignments: managedEnvAssignmentHashes(vars)}); err != nil {
-		return err
 	}
 	return nil
 }
