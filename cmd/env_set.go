@@ -54,21 +54,11 @@ overwritten. Edit the template instead.`,
 			return cliErr(cmd, &CliError{Message: err.Error(), Hint: "Usage: gtl env set KEY=VALUE [KEY=VALUE ...]"})
 		}
 		if managed := managedEnvKeys(pc.EnvTemplate(), vars); len(managed) > 0 {
-			return cliErr(cmd, &CliError{
-				Message: fmt.Sprintf("Managed by Treeline's env: template: %s", strings.Join(managed, ", ")),
-				Hint:    "Edit the env: block in .treeline.yml and run 'gtl env sync' instead.",
-			})
+			return cliErr(cmd, managedKeysError(managed, "Edit"))
 		}
 
-		dir, relative, field := absPath, pc.EnvFileTarget(), "env_file.path"
-		if envSetSeed {
-			dir, field = worktree.DetectMainRepo(absPath), "env_file.seed_from"
-			if relative, err = setup.SeedEnvFile(dir, pc); err != nil {
-				return cliErr(cmd, err)
-			}
-		} else if _, err := currentAllocationWith(false); err != nil {
-			// Creating the env file before provisioning would stop 'gtl setup'
-			// from seeding it, so require an allocation for the worktree target.
+		dir, relative, field, err := resolveEnvEditTarget(absPath, pc, envSetSeed)
+		if err != nil {
 			return cliErr(cmd, err)
 		}
 
@@ -82,11 +72,38 @@ overwritten. Edit the template instead.`,
 		}
 		sort.Strings(keys)
 		fmt.Printf("Set %s in %s\n", strings.Join(keys, ", "), filepath.Join(dir, relative))
-		if envSetSeed {
-			fmt.Println("New worktrees inherit this on 'gtl new'. Existing worktrees are unchanged.")
-		}
+		printSeedReminder(envSetSeed)
 		return nil
 	},
+}
+
+// resolveEnvEditTarget picks the file 'env set'/'env unset' edit: this
+// worktree's env_file.path, or with seed the file new worktrees are copied
+// from in the main repo. The worktree target requires an allocation: creating
+// the env file before provisioning would stop 'gtl setup' from seeding it.
+func resolveEnvEditTarget(absPath string, pc *config.ProjectConfig, seed bool) (dir, relative, field string, err error) {
+	if seed {
+		dir = worktree.DetectMainRepo(absPath)
+		relative, err = setup.SeedEnvFile(dir, pc)
+		return dir, relative, "env_file.seed_from", err
+	}
+	if _, err := currentAllocationWith(false); err != nil {
+		return "", "", "", err
+	}
+	return absPath, pc.EnvFileTarget(), "env_file.path", nil
+}
+
+func printSeedReminder(seed bool) {
+	if seed {
+		fmt.Println("New worktrees inherit this on 'gtl new'. Existing worktrees are unchanged.")
+	}
+}
+
+func managedKeysError(managed []string, remedy string) *CliError {
+	return &CliError{
+		Message: fmt.Sprintf("Managed by Treeline's env: template: %s", strings.Join(managed, ", ")),
+		Hint:    fmt.Sprintf("%s the env: block in .treeline.yml and run 'gtl env sync' instead.", remedy),
+	}
 }
 
 var envKeyRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

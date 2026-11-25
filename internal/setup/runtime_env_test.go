@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -296,6 +297,71 @@ func TestSetEnvAssignmentsDoesNotClaimOwnership(t *testing.T) {
 	}
 	if strings.Contains(string(contents), "PORT=") {
 		t.Errorf("managed assignment not removed: %q", contents)
+	}
+}
+
+func TestUnsetEnvAssignmentsRemovesAllOccurrencesAndPreservesOthers(t *testing.T) {
+	t.Setenv("GTL_HOME", filepath.Join(t.TempDir(), "gtl-home"))
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("# comment\nGONE=1\nKEEP=1\nGONE=2\nGONE_NOT=3\nALSO=x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := UnsetEnvAssignments(dir, ".env", "env_file.seed_from", []string{"GONE", "ALSO", "ABSENT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ALSO", "GONE"}; !slices.Equal(removed, want) {
+		t.Errorf("removed = %v, want %v", removed, want)
+	}
+	contents, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(contents), "# comment\nKEEP=1\nGONE_NOT=3\n"; got != want {
+		t.Errorf("env file = %q, want %q", got, want)
+	}
+}
+
+func TestUnsetEnvAssignmentsNoMatchLeavesFileUntouched(t *testing.T) {
+	t.Setenv("GTL_HOME", filepath.Join(t.TempDir(), "gtl-home"))
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("KEEP=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed, err := UnsetEnvAssignments(dir, ".env", "env_file.seed_from", []string{"ABSENT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 0 {
+		t.Errorf("removed = %v, want none", removed)
+	}
+	after, err := os.Stat(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Mode() != after.Mode() || !before.ModTime().Equal(after.ModTime()) {
+		t.Errorf("file was rewritten on no-op: mode %v->%v", before.Mode(), after.Mode())
+	}
+}
+
+func TestUnsetEnvAssignmentsMissingFileIsNoop(t *testing.T) {
+	t.Setenv("GTL_HOME", filepath.Join(t.TempDir(), "gtl-home"))
+	dir := t.TempDir()
+	removed, err := UnsetEnvAssignments(dir, ".env.local", "env_file.path", []string{"FOO"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 0 {
+		t.Errorf("removed = %v, want none", removed)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".env.local")); !os.IsNotExist(err) {
+		t.Errorf("unset created the env file: %v", err)
 	}
 }
 

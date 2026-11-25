@@ -149,6 +149,66 @@ func SetEnvAssignments(dir, relative, field string, vars map[string]string) erro
 	})
 }
 
+// UnsetEnvAssignments removes every assignment of each key from the env file
+// at relative under dir and returns, sorted, the keys that had one. A missing
+// file or absent key is not an error, and a no-op leaves the file untouched.
+func UnsetEnvAssignments(dir, relative, field string, keys []string) ([]string, error) {
+	root, err := openRoot(dir, field)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	name, err := containedRootName(root, relative, field, false)
+	if err != nil {
+		return nil, err
+	}
+	envPath := filepath.Join(dir, name)
+	var removed []string
+	err = withEnvFile(root, name, envPath, func() error {
+		data, mode, fileExists, err := readManagedEnvFile(root, name, envPath)
+		if err != nil {
+			return fmt.Errorf("reading env file: %w", err)
+		}
+		if !fileExists {
+			return nil
+		}
+		content, hit := removeEnvAssignments(string(data), keys)
+		removed = hit
+		if len(removed) == 0 {
+			return nil
+		}
+		return writeEnvContentIfChanged(root, name, data, mode, fileExists, content)
+	})
+	return removed, err
+}
+
+// removeEnvAssignments drops every line assigning one of keys and reports,
+// sorted, which keys had at least one.
+func removeEnvAssignments(content string, keys []string) (string, []string) {
+	hit := map[string]bool{}
+	var kept strings.Builder
+	for _, line := range strings.SplitAfter(content, "\n") {
+		trimmed := strings.TrimSuffix(line, "\n")
+		matched := false
+		for _, key := range keys {
+			if isEnvAssignmentForKey(trimmed, key) {
+				hit[key] = true
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			kept.WriteString(line)
+		}
+	}
+	removed := make([]string, 0, len(hit))
+	for key := range hit {
+		removed = append(removed, key)
+	}
+	sort.Strings(removed)
+	return kept.String(), removed
+}
+
 // SeedEnvFile returns the main-repo-relative env file new worktrees are copied
 // from: env_file.seed_from when it exists, otherwise the .env fallback. It is
 // the same choice first provisioning makes, so a value written there is the
