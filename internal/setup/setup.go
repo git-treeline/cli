@@ -841,7 +841,7 @@ func (s *Setup) writeEnvFile(vars map[string]string) error {
 			return openErr
 		}
 		defer func() { _ = mainRoot.Close() }()
-		sourceName, nameErr := seedEnvName(mainRoot, s.ProjectConfig)
+		sourceName, nameErr := seedEnvName(mainRoot, s.ProjectConfig, true)
 		if nameErr != nil {
 			return nameErr
 		}

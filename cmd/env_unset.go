@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/git-treeline/cli/internal/config"
+	"github.com/git-treeline/cli/internal/envparse"
 	"github.com/git-treeline/cli/internal/setup"
 	"github.com/spf13/cobra"
 )
@@ -21,8 +22,9 @@ func init() {
 var envUnsetCmd = &cobra.Command{
 	Use:   "unset KEY [KEY ...]",
 	Short: "Remove keys from this worktree's env file or the main repo's seed file",
-	Long: `Remove every assignment of each KEY from an env file. Other lines are left
-untouched. A key that is not present is reported and ignored.
+	Long: `Remove every assignment of each KEY from an env file, including
+"export KEY=" lines. Other lines are left untouched. A key that is not
+present is reported and ignored.
 
 By default the target is this worktree's env file (env_file.path, default
 .env.local). With --seed, the target is the file new worktrees are copied
@@ -40,18 +42,19 @@ re-adds those on every start/sync. Remove them from the template instead.`,
 		absPath, _ := filepath.Abs(cwd)
 
 		pc := config.LoadProjectConfig(absPath)
+		if !pc.Exists() {
+			return cliErr(cmd, errNoProjectConfig())
+		}
 		if err := pc.Validate(); err != nil {
 			return cliErr(cmd, err)
 		}
 
-		keys := make(map[string]string, len(args))
 		for _, key := range args {
-			if !envKeyRE.MatchString(key) {
+			if !envparse.ValidKey(key) {
 				return cliErr(cmd, &CliError{Message: fmt.Sprintf("invalid env key %q", key), Hint: "Usage: gtl env unset KEY [KEY ...]"})
 			}
-			keys[key] = ""
 		}
-		if managed := managedEnvKeys(pc.EnvTemplate(), keys); len(managed) > 0 {
+		if managed := managedEnvKeys(pc.EnvTemplate(), args); len(managed) > 0 {
 			return cliErr(cmd, managedKeysError(managed, "Remove it from"))
 		}
 

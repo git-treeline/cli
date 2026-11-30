@@ -6,15 +6,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/git-treeline/cli/internal/config"
+	"github.com/git-treeline/cli/internal/envparse"
 	"github.com/git-treeline/cli/internal/interpolation"
 	"github.com/git-treeline/cli/internal/platform"
 	"github.com/git-treeline/cli/internal/registry"
@@ -122,9 +125,9 @@ func writeManagedEnvRoot(root *os.Root, name, envPath string, vars map[string]st
 }
 
 // SetEnvAssignments writes user-supplied assignments into the env file at
-// relative under dir, replacing an existing line for each key and appending
-// the rest. Unlike the managed writer it records no ownership, so a later
-// template sync never removes these keys.
+// relative under dir, leaving exactly one assignment per key. Unlike the
+// managed writer it records no ownership, so a later template sync never
+// removes these keys.
 func SetEnvAssignments(dir, relative, field string, vars map[string]string) error {
 	root, err := openRoot(dir, field)
 	if err != nil {
@@ -143,10 +146,39 @@ func SetEnvAssignments(dir, relative, field string, vars map[string]string) erro
 		}
 		content := string(data)
 		for _, key := range sortedEnvKeys(vars) {
-			content = replaceOrAppendEnvAssignment(content, key, vars[key])
+			content = setEnvAssignment(content, key, vars[key])
 		}
 		return writeEnvContentIfChanged(root, name, data, mode, fileExists, content)
 	})
+}
+
+// setEnvAssignment leaves content with exactly one assignment of key. Lines
+// are matched with the grammar 'gtl env' reads, so "export KEY=" and indented
+// assignments count. The first is rewritten in place, keeping its prefix and
+// line ending; later duplicates are dropped; a key with none is appended.
+func setEnvAssignment(content, key, value string) string {
+	assignment := formatEnvAssignment(key, value)
+	var out strings.Builder
+	found := false
+	for _, line := range strings.SplitAfter(content, "\n") {
+		body := strings.TrimRight(line, "\r\n")
+		prefix, lineKey, ok := envparse.Assignment(body)
+		if !ok || lineKey != key {
+			out.WriteString(line)
+			continue
+		}
+		if !found {
+			out.WriteString(prefix + assignment + line[len(body):])
+			found = true
+		}
+	}
+	if found {
+		return out.String()
+	}
+	if len(content) > 0 && !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+	return content + assignment + "\n"
 }
 
 // UnsetEnvAssignments removes every assignment of each key from the env file
@@ -161,6 +193,9 @@ func UnsetEnvAssignments(dir, relative, field string, keys []string) ([]string, 
 	name, err := containedRootName(root, relative, field, false)
 	if err != nil {
 		return nil, err
+	}
+	if _, err := root.Lstat(name); os.IsNotExist(err) {
+		return nil, nil
 	}
 	envPath := filepath.Join(dir, name)
 	var removed []string
@@ -182,57 +217,53 @@ func UnsetEnvAssignments(dir, relative, field string, keys []string) ([]string, 
 	return removed, err
 }
 
-// removeEnvAssignments drops every line assigning one of keys and reports,
-// sorted, which keys had at least one.
+// removeEnvAssignments drops every line assigning one of keys, matched with
+// the grammar 'gtl env' reads, and reports, sorted, which keys had one.
 func removeEnvAssignments(content string, keys []string) (string, []string) {
 	hit := map[string]bool{}
 	var kept strings.Builder
 	for _, line := range strings.SplitAfter(content, "\n") {
-		trimmed := strings.TrimSuffix(line, "\n")
-		matched := false
-		for _, key := range keys {
-			if isEnvAssignmentForKey(trimmed, key) {
-				hit[key] = true
-				matched = true
-				break
-			}
+		if _, key, ok := envparse.Assignment(line); ok && slices.Contains(keys, key) {
+			hit[key] = true
+			continue
 		}
-		if !matched {
-			kept.WriteString(line)
-		}
+		kept.WriteString(line)
 	}
-	removed := make([]string, 0, len(hit))
-	for key := range hit {
-		removed = append(removed, key)
-	}
-	sort.Strings(removed)
-	return kept.String(), removed
+	return kept.String(), slices.Sorted(maps.Keys(hit))
 }
 
 // SeedEnvFile returns the main-repo-relative env file new worktrees are copied
 // from: env_file.seed_from when it exists, otherwise the .env fallback. It is
 // the same choice first provisioning makes, so a value written there is the
-// one a new worktree inherits.
+// one a new worktree inherits. The name is for editing, so a symlinked seed
+// file is returned unresolved and the writers refuse it, as they do for a
+// worktree's env file.
 func SeedEnvFile(mainRepo string, pc *config.ProjectConfig) (string, error) {
 	root, err := openRoot(mainRepo, "env_file.seed_from")
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = root.Close() }()
-	return seedEnvName(root, pc)
+	return seedEnvName(root, pc, false)
 }
 
-func seedEnvName(mainRoot *os.Root, pc *config.ProjectConfig) (string, error) {
-	name, err := containedRootName(mainRoot, pc.EnvFileSource(), "env_file.seed_from", true)
+// seedEnvName picks the seed file. followFinal resolves a symlinked file to
+// its target, which is right for reading it and wrong for writing through it.
+func seedEnvName(mainRoot *os.Root, pc *config.ProjectConfig, followFinal bool) (string, error) {
+	stat := mainRoot.Lstat
+	if followFinal {
+		stat = mainRoot.Stat
+	}
+	name, err := containedRootName(mainRoot, pc.EnvFileSource(), "env_file.seed_from", followFinal)
 	if err != nil {
 		return "", err
 	}
-	if _, err := mainRoot.Stat(name); err == nil {
+	if _, err := stat(name); err == nil {
 		return name, nil
 	} else if !os.IsNotExist(err) {
 		return "", fmt.Errorf("checking env_file.seed_from %q within main repository: %w", pc.EnvFileSource(), err)
 	}
-	return containedRootName(mainRoot, ".env", "env_file fallback", true)
+	return containedRootName(mainRoot, ".env", "env_file fallback", followFinal)
 }
 
 // withEnvFile prepares an env file for a locked read-modify-write: it creates

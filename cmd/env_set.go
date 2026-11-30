@@ -1,14 +1,16 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/git-treeline/cli/internal/config"
+	"github.com/git-treeline/cli/internal/envparse"
 	"github.com/git-treeline/cli/internal/setup"
 	"github.com/git-treeline/cli/internal/worktree"
 	"github.com/spf13/cobra"
@@ -24,14 +26,16 @@ func init() {
 var envSetCmd = &cobra.Command{
 	Use:   "set KEY=VALUE [KEY=VALUE ...]",
 	Short: "Set values in this worktree's env file or the main repo's seed file",
-	Long: `Set one or more KEY=VALUE assignments in an env file. An existing line for
-the key is replaced; otherwise the assignment is appended. Other lines are
-left untouched, and the keys are never removed by 'gtl env sync'.
+	Long: `Set one or more KEY=VALUE assignments in an env file. An existing assignment
+of the key is rewritten in place (an "export " prefix is kept, duplicates are
+collapsed to one); otherwise the assignment is appended. Other lines are left
+untouched, and the keys are never removed by 'gtl env sync'.
 
 By default the target is this worktree's env file (env_file.path, default
-.env.local). With --seed, the target is the file new worktrees are copied
-from: the main repo's env_file.seed_from, or its .env when that does not
-exist. Existing worktrees do not pick up seed changes.
+.env.local), which must already exist — run 'gtl setup' first so it is
+seeded. With --seed, the target is the file new worktrees are copied from:
+the main repo's env_file.seed_from, or its .env when that does not exist.
+Existing worktrees do not pick up seed changes.
 
 Keys declared in the env: block of .treeline.yml are refused: Treeline
 regenerates those on every start/sync, so a literal value would be
@@ -45,6 +49,9 @@ overwritten. Edit the template instead.`,
 		absPath, _ := filepath.Abs(cwd)
 
 		pc := config.LoadProjectConfig(absPath)
+		if !pc.Exists() {
+			return cliErr(cmd, errNoProjectConfig())
+		}
 		if err := pc.Validate(); err != nil {
 			return cliErr(cmd, err)
 		}
@@ -53,7 +60,8 @@ overwritten. Edit the template instead.`,
 		if err != nil {
 			return cliErr(cmd, &CliError{Message: err.Error(), Hint: "Usage: gtl env set KEY=VALUE [KEY=VALUE ...]"})
 		}
-		if managed := managedEnvKeys(pc.EnvTemplate(), vars); len(managed) > 0 {
+		keys := slices.Sorted(maps.Keys(vars))
+		if managed := managedEnvKeys(pc.EnvTemplate(), keys); len(managed) > 0 {
 			return cliErr(cmd, managedKeysError(managed, "Edit"))
 		}
 
@@ -61,16 +69,16 @@ overwritten. Edit the template instead.`,
 		if err != nil {
 			return cliErr(cmd, err)
 		}
+		if !envSetSeed {
+			if err := requireEnvFile(dir, relative); err != nil {
+				return cliErr(cmd, err)
+			}
+		}
 
 		if err := setup.SetEnvAssignments(dir, relative, field, vars); err != nil {
 			return cliErr(cmd, &CliError{Message: fmt.Sprintf("Env set failed: %s", err)})
 		}
 
-		keys := make([]string, 0, len(vars))
-		for k := range vars {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
 		fmt.Printf("Set %s in %s\n", strings.Join(keys, ", "), filepath.Join(dir, relative))
 		printSeedReminder(envSetSeed)
 		return nil
@@ -79,18 +87,31 @@ overwritten. Edit the template instead.`,
 
 // resolveEnvEditTarget picks the file 'env set'/'env unset' edit: this
 // worktree's env_file.path, or with seed the file new worktrees are copied
-// from in the main repo. The worktree target requires an allocation: creating
-// the env file before provisioning would stop 'gtl setup' from seeding it.
+// from in the main repo.
 func resolveEnvEditTarget(absPath string, pc *config.ProjectConfig, seed bool) (dir, relative, field string, err error) {
-	if seed {
-		dir = worktree.DetectMainRepo(absPath)
-		relative, err = setup.SeedEnvFile(dir, pc)
-		return dir, relative, "env_file.seed_from", err
+	if !seed {
+		return absPath, pc.EnvFileTarget(), "env_file.path", nil
 	}
-	if _, err := currentAllocationWith(false); err != nil {
-		return "", "", "", err
+	dir = worktree.DetectMainRepo(absPath)
+	relative, err = setup.SeedEnvFile(dir, pc)
+	return dir, relative, "env_file.seed_from", err
+}
+
+// requireEnvFile refuses to create a worktree's env file. 'gtl setup' seeds
+// that file from the main repo only while it is absent, so creating it here
+// would leave the worktree permanently without its seed values.
+func requireEnvFile(dir, relative string) error {
+	file, err := setup.OpenFileForRead(dir, relative, "env_file.path")
+	if errors.Is(err, os.ErrNotExist) {
+		return &CliError{
+			Message: fmt.Sprintf("Env file does not exist: %s", filepath.Join(dir, relative)),
+			Hint:    "Run 'gtl setup' to generate it, then set the value.",
+		}
 	}
-	return absPath, pc.EnvFileTarget(), "env_file.path", nil
+	if err != nil {
+		return err
+	}
+	return file.Close()
 }
 
 func printSeedReminder(seed bool) {
@@ -106,8 +127,6 @@ func managedKeysError(managed []string, remedy string) *CliError {
 	}
 }
 
-var envKeyRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
 // parseEnvAssignments turns KEY=VALUE arguments into a map. The first '='
 // splits key from value; the value is taken verbatim. A repeated key is an
 // error so a typo cannot silently drop an assignment.
@@ -118,7 +137,7 @@ func parseEnvAssignments(args []string) (map[string]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("expected KEY=VALUE, got %q", arg)
 		}
-		if !envKeyRE.MatchString(key) {
+		if !envparse.ValidKey(key) {
 			return nil, fmt.Errorf("invalid env key %q", key)
 		}
 		if _, dup := vars[key]; dup {
@@ -129,15 +148,15 @@ func parseEnvAssignments(args []string) (map[string]string, error) {
 	return vars, nil
 }
 
-// managedEnvKeys returns, sorted, the keys in vars that the env: template
-// declares.
-func managedEnvKeys(tmpl, vars map[string]string) []string {
+// managedEnvKeys returns, sorted and without duplicates, the keys that the
+// env: template declares.
+func managedEnvKeys(tmpl map[string]string, keys []string) []string {
 	var managed []string
-	for key := range vars {
-		if _, ok := tmpl[key]; ok {
+	for _, key := range keys {
+		if _, ok := tmpl[key]; ok && !slices.Contains(managed, key) {
 			managed = append(managed, key)
 		}
 	}
-	sort.Strings(managed)
+	slices.Sort(managed)
 	return managed
 }

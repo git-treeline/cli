@@ -259,6 +259,33 @@ func TestSetEnvAssignmentsReplacesAppendsAndPreservesOtherLines(t *testing.T) {
 	}
 }
 
+func TestSetEnvAssignment(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{name: "appends to empty", content: "", want: "FOO=\"new\"\n"},
+		{name: "appends after other keys", content: "A=1\n", want: "A=1\nFOO=\"new\"\n"},
+		{name: "appends after missing final newline", content: "A=1", want: "A=1\nFOO=\"new\"\n"},
+		{name: "replaces in place", content: "A=1\nFOO=old\nB=2\n", want: "A=1\nFOO=\"new\"\nB=2\n"},
+		{name: "keeps export prefix", content: "export FOO=old\n", want: "export FOO=\"new\"\n"},
+		{name: "keeps indentation", content: "  FOO=old\n", want: "  FOO=\"new\"\n"},
+		{name: "collapses duplicates onto the first", content: "FOO=1\nA=1\nexport FOO=2\n", want: "FOO=\"new\"\nA=1\n"},
+		{name: "keeps CRLF line endings", content: "A=1\r\nFOO=old\r\nB=2\r\n", want: "A=1\r\nFOO=\"new\"\r\nB=2\r\n"},
+		{name: "replaces last line without newline", content: "A=1\nFOO=old", want: "A=1\nFOO=\"new\""},
+		{name: "ignores commented assignment", content: "# FOO=old\n", want: "# FOO=old\nFOO=\"new\"\n"},
+		{name: "ignores key with shared prefix", content: "FOO_BAR=1\n", want: "FOO_BAR=1\nFOO=\"new\"\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := setEnvAssignment(tt.content, "FOO", "new"); got != tt.want {
+				t.Errorf("setEnvAssignment(%q) = %q, want %q", tt.content, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSetEnvAssignmentsCreatesFileAndNestedDir(t *testing.T) {
 	t.Setenv("GTL_HOME", filepath.Join(t.TempDir(), "gtl-home"))
 	dir := t.TempDir()
@@ -304,7 +331,7 @@ func TestUnsetEnvAssignmentsRemovesAllOccurrencesAndPreservesOthers(t *testing.T
 	t.Setenv("GTL_HOME", filepath.Join(t.TempDir(), "gtl-home"))
 	dir := t.TempDir()
 	envPath := filepath.Join(dir, ".env")
-	if err := os.WriteFile(envPath, []byte("# comment\nGONE=1\nKEEP=1\nGONE=2\nGONE_NOT=3\nALSO=x\n"), 0o644); err != nil {
+	if err := os.WriteFile(envPath, []byte("# comment\nGONE=1\nKEEP=1\nexport GONE=2\nGONE_NOT=3\n  ALSO=x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	removed, err := UnsetEnvAssignments(dir, ".env", "env_file.seed_from", []string{"GONE", "ALSO", "ABSENT"})
@@ -353,15 +380,57 @@ func TestUnsetEnvAssignmentsNoMatchLeavesFileUntouched(t *testing.T) {
 func TestUnsetEnvAssignmentsMissingFileIsNoop(t *testing.T) {
 	t.Setenv("GTL_HOME", filepath.Join(t.TempDir(), "gtl-home"))
 	dir := t.TempDir()
-	removed, err := UnsetEnvAssignments(dir, ".env.local", "env_file.path", []string{"FOO"})
+	removed, err := UnsetEnvAssignments(dir, "config/.env.local", "env_file.path", []string{"FOO"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(removed) != 0 {
 		t.Errorf("removed = %v, want none", removed)
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".env.local")); !os.IsNotExist(err) {
-		t.Errorf("unset created the env file: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "config")); !os.IsNotExist(err) {
+		t.Errorf("unset created the env file's directory: %v", err)
+	}
+}
+
+func TestSeedEnvFileSymlinkIsRefusedForEditingButReadForSeeding(t *testing.T) {
+	t.Setenv("GTL_HOME", filepath.Join(t.TempDir(), "gtl-home"))
+	mainRepo := t.TempDir()
+	pc := config.LoadProjectConfig(mainRepo) // default seed_from: .env.local
+	if err := os.WriteFile(filepath.Join(mainRepo, "real.env"), []byte("A=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real.env", filepath.Join(mainRepo, ".env.local")); err != nil {
+		t.Fatal(err)
+	}
+
+	name, err := SeedEnvFile(mainRepo, pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != ".env.local" {
+		t.Fatalf("SeedEnvFile() = %q, want the unresolved .env.local", name)
+	}
+	if err := SetEnvAssignments(mainRepo, name, "env_file.seed_from", map[string]string{"FOO": "bar"}); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("set through symlinked seed: got %v, want symlink refusal", err)
+	}
+	if _, err := UnsetEnvAssignments(mainRepo, name, "env_file.seed_from", []string{"A"}); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("unset through symlinked seed: got %v, want symlink refusal", err)
+	}
+	contents, err := os.ReadFile(filepath.Join(mainRepo, "real.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(contents) != "A=1\n" {
+		t.Errorf("symlink target was modified: %q", contents)
+	}
+
+	root, err := openRoot(mainRepo, "env_file.seed_from")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if got, err := seedEnvName(root, pc, true); err != nil || got != "real.env" {
+		t.Errorf("seedEnvName(follow) = %q, %v; provisioning must still read through the symlink", got, err)
 	}
 }
 
