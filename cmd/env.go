@@ -21,9 +21,11 @@ var envTemplate bool
 
 func init() {
 	envCmd.Flags().Bool("read-only", false, "Read JSON without modifying configuration or state")
-	envCmd.PersistentFlags().BoolVar(&envJSON, "json", false, "Output as JSON")
-	envCmd.PersistentFlags().BoolVar(&envTemplate, "template", false, "Print unresolved env: template from .treeline.yml")
+	envCmd.Flags().BoolVar(&envJSON, "json", false, "Output as JSON")
+	envCmd.Flags().BoolVar(&envTemplate, "template", false, "Print unresolved env: template from .treeline.yml")
 	envShowCmd.Flags().Bool("read-only", false, "Read JSON without modifying configuration or state")
+	envShowCmd.Flags().BoolVar(&envJSON, "json", false, "Output as JSON")
+	envShowCmd.Flags().BoolVar(&envTemplate, "template", false, "Print unresolved env: template from .treeline.yml")
 	envCmd.AddCommand(envShowCmd)
 	envCmd.AddCommand(envSyncCmd)
 	rootCmd.AddCommand(envCmd)
