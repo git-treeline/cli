@@ -7,9 +7,33 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
-var lineRE = regexp.MustCompile(`^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
+const keyPattern = `[A-Za-z_][A-Za-z0-9_]*`
+
+var (
+	lineRE = regexp.MustCompile(`^(?:export\s+)?(` + keyPattern + `)=(.*)$`)
+	keyRE  = regexp.MustCompile(`^` + keyPattern + `$`)
+)
+
+// ValidKey reports whether key is a name Parse reads as an entry's key.
+func ValidKey(key string) bool {
+	return keyRE.MatchString(key)
+}
+
+// Assignment reports whether Parse would read line as an entry. It returns
+// the key and the text before it — indentation and any "export " — so an
+// editor can rewrite the assignment without disturbing how it was written.
+func Assignment(line string) (prefix, key string, ok bool) {
+	body := strings.TrimLeftFunc(line, unicode.IsSpace)
+	loc := lineRE.FindStringSubmatchIndex(strings.TrimSpace(body))
+	if loc == nil {
+		return "", "", false
+	}
+	indent := len(line) - len(body)
+	return line[:indent+loc[2]], body[loc[2]:loc[3]], true
+}
 
 // Entry represents a single key=value pair from an env file.
 type Entry struct {

@@ -28,6 +28,59 @@ func TestStripQuotes(t *testing.T) {
 	}
 }
 
+func TestValidKey(t *testing.T) {
+	tests := []struct {
+		key  string
+		want bool
+	}{
+		{"FOO", true},
+		{"_foo_1", true},
+		{"", false},
+		{"1FOO", false},
+		{"FOO-BAR", false},
+		{"FOO BAR", false},
+		{"export FOO", false},
+		{"FOO=", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.key, func(t *testing.T) {
+			if got := ValidKey(tt.key); got != tt.want {
+				t.Errorf("ValidKey(%q) = %v, want %v", tt.key, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAssignment(t *testing.T) {
+	tests := []struct {
+		line       string
+		wantPrefix string
+		wantKey    string
+		wantOK     bool
+	}{
+		{line: "FOO=bar", wantPrefix: "", wantKey: "FOO", wantOK: true},
+		{line: "FOO=", wantPrefix: "", wantKey: "FOO", wantOK: true},
+		{line: "export FOO=bar", wantPrefix: "export ", wantKey: "FOO", wantOK: true},
+		{line: "export   FOO=bar", wantPrefix: "export   ", wantKey: "FOO", wantOK: true},
+		{line: "  FOO=bar  ", wantPrefix: "  ", wantKey: "FOO", wantOK: true},
+		{line: "\texport FOO=bar\r", wantPrefix: "\texport ", wantKey: "FOO", wantOK: true},
+		{line: "# FOO=bar"},
+		{line: ""},
+		{line: "   "},
+		{line: "FOO"},
+		{line: "FOO BAR=1"},
+		{line: "exportFOO=1", wantPrefix: "", wantKey: "exportFOO", wantOK: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.line, func(t *testing.T) {
+			prefix, key, ok := Assignment(tt.line)
+			if prefix != tt.wantPrefix || key != tt.wantKey || ok != tt.wantOK {
+				t.Errorf("Assignment(%q) = (%q, %q, %v), want (%q, %q, %v)", tt.line, prefix, key, ok, tt.wantPrefix, tt.wantKey, tt.wantOK)
+			}
+		})
+	}
+}
+
 func TestParseFile(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, ".env")

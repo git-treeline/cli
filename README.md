@@ -273,9 +273,14 @@ Use `--check` to probe ports and show which services are running. Use `--watch` 
 gtl env                   # print env file, annotate Treeline-managed keys
 gtl env --json            # structured output for agents
 gtl env --template        # show unresolved interpolation tokens
+gtl env set KEY=VALUE     # set a value in this worktree's env file
+gtl env set --seed KEY=VALUE  # set it in the main repo's seed file instead
+gtl env unset KEY         # remove a key (same --seed option)
 ```
 
 Prints the current worktree's env file contents. Keys that Treeline manages (defined in the `env:` block of `.treeline.yml`) are annotated with `[treeline]`. Use `--template` to see the raw tokens before interpolation.
+
+`gtl env set` rewrites a key's existing assignment in place — keeping an `export ` prefix and collapsing duplicates to one line — or appends it, and leaves everything else in the file alone. Without `--seed` it writes this worktree's `env_file.path`, which must already exist (run `gtl setup` first, so the file is seeded before you add to it); with `--seed` it writes the file new worktrees are copied from on first provision — the main repo's `env_file.seed_from`, or its `.env` when that does not exist (existing worktrees are not updated). `gtl env unset` removes every assignment of the given keys from the same target. Keys declared in the `env:` block are refused by both, since Treeline would overwrite or re-add them on the next sync, and neither writes through a symlinked env file.
 
 Env synchronization records the assignments Treeline writes. Removing a configured key removes its old env-file assignment if it is still unchanged; unrelated entries and manual edits to removed keys are preserved. Assignments from older installations become tracked when next synchronized, so keys deleted before that first sync need manual cleanup.
 
@@ -1035,6 +1040,8 @@ gtl db name --json         # {"database": "myapp_feature_xyz"}
 | `gtl clone <url>` | (passthrough to git) | Clone + detect framework + init + setup in one step |
 | `gtl env` / `gtl env show` | `--json` `--template` `--read-only` | Print env file with Treeline-managed key annotations |
 | `gtl env sync` | | Re-sync env file and editor settings from `.treeline.yml` |
+| `gtl env set KEY=VALUE...` | `--seed` | Set values in this worktree's env file, or the main repo's seed file with `--seed` |
+| `gtl env unset KEY...` | `--seed` | Remove keys from this worktree's env file, or the main repo's seed file with `--seed` |
 | `gtl routes` | `--json` `--read-only` | Show routing URLs for the current worktree (all ports + tunnel) |
 | `gtl resolve <project> [branch]` | `--json` | Look up another project's allocated URL |
 | `gtl link <project> <branch>` | `--restart` `--json` | Override resolve target for a project |

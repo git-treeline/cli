@@ -841,18 +841,9 @@ func (s *Setup) writeEnvFile(vars map[string]string) error {
 			return openErr
 		}
 		defer func() { _ = mainRoot.Close() }()
-		sourceName, nameErr := containedRootName(mainRoot, s.ProjectConfig.EnvFileSource(), "env_file.seed_from", true)
+		sourceName, nameErr := seedEnvName(mainRoot, s.ProjectConfig, true)
 		if nameErr != nil {
 			return nameErr
-		}
-		if _, err := mainRoot.Stat(sourceName); err != nil {
-			if !os.IsNotExist(err) {
-				return fmt.Errorf("checking env_file.seed_from %q within main repository: %w", s.ProjectConfig.EnvFileSource(), err)
-			}
-			sourceName, nameErr = containedRootName(mainRoot, ".env", "env_file fallback", true)
-			if nameErr != nil {
-				return nameErr
-			}
 		}
 		if data, err := mainRoot.ReadFile(sourceName); err == nil {
 			if err := atomicWriteRoot(worktreeRoot, targetName, data, platform.PrivateFileMode); err != nil {

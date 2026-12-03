@@ -6,15 +6,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/git-treeline/cli/internal/config"
+	"github.com/git-treeline/cli/internal/envparse"
 	"github.com/git-treeline/cli/internal/interpolation"
 	"github.com/git-treeline/cli/internal/platform"
 	"github.com/git-treeline/cli/internal/registry"
@@ -116,6 +119,157 @@ func writeManagedEnv(envPath string, vars map[string]string) error {
 }
 
 func writeManagedEnvRoot(root *os.Root, name, envPath string, vars map[string]string) error {
+	return withEnvFile(root, name, envPath, func() error {
+		return writeManagedEnvLocked(root, name, envPath, vars)
+	})
+}
+
+// SetEnvAssignments writes user-supplied assignments into the env file at
+// relative under dir, leaving exactly one assignment per key. Unlike the
+// managed writer it records no ownership, so a later template sync never
+// removes these keys.
+func SetEnvAssignments(dir, relative, field string, vars map[string]string) error {
+	root, err := openRoot(dir, field)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	name, err := containedRootName(root, relative, field, false)
+	if err != nil {
+		return err
+	}
+	envPath := filepath.Join(dir, name)
+	return withEnvFile(root, name, envPath, func() error {
+		data, mode, fileExists, err := readManagedEnvFile(root, name, envPath)
+		if err != nil {
+			return fmt.Errorf("reading env file: %w", err)
+		}
+		content := string(data)
+		for _, key := range sortedEnvKeys(vars) {
+			content = setEnvAssignment(content, key, vars[key])
+		}
+		return writeEnvContentIfChanged(root, name, data, mode, fileExists, content)
+	})
+}
+
+// setEnvAssignment leaves content with exactly one assignment of key. Lines
+// are matched with the grammar 'gtl env' reads, so "export KEY=" and indented
+// assignments count. The first is rewritten in place, keeping its prefix and
+// line ending; later duplicates are dropped; a key with none is appended.
+func setEnvAssignment(content, key, value string) string {
+	assignment := formatEnvAssignment(key, value)
+	var out strings.Builder
+	found := false
+	for _, line := range strings.SplitAfter(content, "\n") {
+		body := strings.TrimRight(line, "\r\n")
+		prefix, lineKey, ok := envparse.Assignment(body)
+		if !ok || lineKey != key {
+			out.WriteString(line)
+			continue
+		}
+		if !found {
+			out.WriteString(prefix + assignment + line[len(body):])
+			found = true
+		}
+	}
+	if found {
+		return out.String()
+	}
+	if len(content) > 0 && !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+	return content + assignment + "\n"
+}
+
+// UnsetEnvAssignments removes every assignment of each key from the env file
+// at relative under dir and returns, sorted, the keys that had one. A missing
+// file or absent key is not an error, and a no-op leaves the file untouched.
+func UnsetEnvAssignments(dir, relative, field string, keys []string) ([]string, error) {
+	root, err := openRoot(dir, field)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	name, err := containedRootName(root, relative, field, false)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := root.Lstat(name); os.IsNotExist(err) {
+		return nil, nil
+	}
+	envPath := filepath.Join(dir, name)
+	var removed []string
+	err = withEnvFile(root, name, envPath, func() error {
+		data, mode, fileExists, err := readManagedEnvFile(root, name, envPath)
+		if err != nil {
+			return fmt.Errorf("reading env file: %w", err)
+		}
+		if !fileExists {
+			return nil
+		}
+		content, hit := removeEnvAssignments(string(data), keys)
+		removed = hit
+		if len(removed) == 0 {
+			return nil
+		}
+		return writeEnvContentIfChanged(root, name, data, mode, fileExists, content)
+	})
+	return removed, err
+}
+
+// removeEnvAssignments drops every line assigning one of keys, matched with
+// the grammar 'gtl env' reads, and reports, sorted, which keys had one.
+func removeEnvAssignments(content string, keys []string) (string, []string) {
+	hit := map[string]bool{}
+	var kept strings.Builder
+	for _, line := range strings.SplitAfter(content, "\n") {
+		if _, key, ok := envparse.Assignment(line); ok && slices.Contains(keys, key) {
+			hit[key] = true
+			continue
+		}
+		kept.WriteString(line)
+	}
+	return kept.String(), slices.Sorted(maps.Keys(hit))
+}
+
+// SeedEnvFile returns the main-repo-relative env file new worktrees are copied
+// from: env_file.seed_from when it exists, otherwise the .env fallback. It is
+// the same choice first provisioning makes, so a value written there is the
+// one a new worktree inherits. The name is for editing, so a symlinked seed
+// file is returned unresolved and the writers refuse it, as they do for a
+// worktree's env file.
+func SeedEnvFile(mainRepo string, pc *config.ProjectConfig) (string, error) {
+	root, err := openRoot(mainRepo, "env_file.seed_from")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	return seedEnvName(root, pc, false)
+}
+
+// seedEnvName picks the seed file. followFinal resolves a symlinked file to
+// its target, which is right for reading it and wrong for writing through it.
+func seedEnvName(mainRoot *os.Root, pc *config.ProjectConfig, followFinal bool) (string, error) {
+	stat := mainRoot.Lstat
+	if followFinal {
+		stat = mainRoot.Stat
+	}
+	name, err := containedRootName(mainRoot, pc.EnvFileSource(), "env_file.seed_from", followFinal)
+	if err != nil {
+		return "", err
+	}
+	if _, err := stat(name); err == nil {
+		return name, nil
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("checking env_file.seed_from %q within main repository: %w", pc.EnvFileSource(), err)
+	}
+	return containedRootName(mainRoot, ".env", "env_file fallback", followFinal)
+}
+
+// withEnvFile prepares an env file for a locked read-modify-write: it creates
+// the parent directory, refuses to write through a symlinked file, and holds
+// the per-file lock while fn runs.
+func withEnvFile(root *os.Root, name, envPath string, fn func() error) error {
 	if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 		return fmt.Errorf("creating env file directory: %w", err)
 	}
@@ -124,9 +278,7 @@ func writeManagedEnvRoot(root *os.Root, name, envPath string, vars map[string]st
 	} else if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("checking env file: %w", err)
 	}
-	return withManagedEnvLock(envPath, func() error {
-		return writeManagedEnvLocked(root, name, envPath, vars)
-	})
+	return withManagedEnvLock(envPath, fn)
 }
 
 func writeManagedEnvLocked(root *os.Root, name, envPath string, vars map[string]string) error {
@@ -155,17 +307,25 @@ func writeManagedEnvLocked(root *os.Root, name, envPath string, vars map[string]
 		content = replaceOrAppendEnvAssignment(content, key, vars[key])
 	}
 
-	// A no-op must leave an already-private env file alone so file watchers do
-	// not treat a refresh as an application change. A broader existing file is
-	// atomically replaced even when its contents are unchanged, avoiding a
-	// path-based chmod that could follow a swapped symlink.
+	if err := writeEnvContentIfChanged(root, name, data, mode, fileExists, content); err != nil {
+		return err
+	}
+	if err := saveManagedEnvState(envPath, managedEnvState{Assignments: managedEnvAssignmentHashes(vars)}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// writeEnvContentIfChanged atomically replaces the env file with content. A
+// no-op must leave an already-private env file alone so file watchers do not
+// treat a refresh as an application change. A broader existing file is
+// atomically replaced even when its contents are unchanged, avoiding a
+// path-based chmod that could follow a swapped symlink.
+func writeEnvContentIfChanged(root *os.Root, name string, data []byte, mode os.FileMode, fileExists bool, content string) error {
 	if content != string(data) || (!fileExists && content != "") || (fileExists && mode != platform.PrivateFileMode) {
 		if err := atomicWriteRoot(root, name, []byte(content), platform.PrivateFileMode); err != nil {
 			return fmt.Errorf("writing env file: %w", err)
 		}
-	}
-	if err := saveManagedEnvState(envPath, managedEnvState{Assignments: managedEnvAssignmentHashes(vars)}); err != nil {
-		return err
 	}
 	return nil
 }
