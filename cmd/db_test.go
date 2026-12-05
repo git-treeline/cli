@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/git-treeline/cli/internal/database"
 )
 
 func TestResolveDBPaths_PostgreSQL(t *testing.T) {
@@ -105,6 +108,25 @@ func TestResolveDBPaths_PostgreSQL_EmptyTemplate(t *testing.T) {
 	}
 	if tmpl != "" {
 		t.Errorf("template = %q, want empty", tmpl)
+	}
+}
+
+func TestResetSourceExists(t *testing.T) {
+	adapter, err := database.ForAdapter("sqlite", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	present := filepath.Join(dir, "template.db")
+	if err := os.WriteFile(present, []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := resetSourceExists(adapter, present); err != nil {
+		t.Errorf("expected nil for an existing source, got %v", err)
+	}
+	if err := resetSourceExists(adapter, filepath.Join(dir, "absent.db")); err == nil {
+		t.Error("expected refusal for a missing source, got nil")
 	}
 }
 

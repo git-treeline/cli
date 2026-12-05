@@ -134,6 +134,9 @@ in .treeline.yml. Use --from to clone from a different database instead.`,
 		if resetErr := validateResetSource(info.target, source); resetErr != nil {
 			return cliErr(cmd, resetErr)
 		}
+		if resetErr := resetSourceExists(info.adapter, source); resetErr != nil {
+			return cliErr(cmd, resetErr)
+		}
 
 		if dbResetDryRun {
 			fmt.Printf("Would drop %s and re-clone from %s. (dry-run)\n", info.target, source)
@@ -217,6 +220,26 @@ func validateResetSource(target, source string) *CliError {
 		Message: fmt.Sprintf("Database %q is the clone source itself — resetting it onto itself would drop the template and then fail.", target),
 		Hint:    "Use `gtl db template update` to advance the template, or `--from <db_name>` to re-clone it from another database.",
 	}
+}
+
+// resetSourceExists refuses a reset whose clone source is missing. It runs
+// before the worktree database is dropped, so a bad --from or an absent
+// template leaves that database in place.
+func resetSourceExists(adapter database.Adapter, source string) *CliError {
+	exists, err := adapter.Exists(source)
+	if err != nil {
+		return &CliError{
+			Message: fmt.Sprintf("Cannot check for source database %q: %s", source, err),
+			Hint:    "Nothing was dropped.",
+		}
+	}
+	if !exists {
+		return &CliError{
+			Message: fmt.Sprintf("Source database %q does not exist.", source),
+			Hint:    "Nothing was dropped. Create it, or pass --from <db_name> to clone from another database.",
+		}
+	}
+	return nil
 }
 
 type dbInfo struct {
