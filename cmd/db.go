@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -134,6 +135,9 @@ in .treeline.yml. Use --from to clone from a different database instead.`,
 		if resetErr := validateResetSource(info.target, source); resetErr != nil {
 			return cliErr(cmd, resetErr)
 		}
+		if resetErr := resetSourceExists(info.adapter, source); resetErr != nil {
+			return cliErr(cmd, resetErr)
+		}
 
 		if dbResetDryRun {
 			fmt.Printf("Would drop %s and re-clone from %s. (dry-run)\n", info.target, source)
@@ -145,13 +149,11 @@ in .treeline.yml. Use --from to clone from a different database instead.`,
 			return nil
 		}
 
-		fmt.Printf("==> Dropping %s\n", info.target)
-		if err := info.adapter.Drop(info.target); err != nil {
-			return fmt.Errorf("dropping database: %w", err)
-		}
-
-		fmt.Printf("==> Cloning %s → %s\n", source, info.target)
-		if err := info.adapter.Clone(source, info.target); err != nil {
+		if err := resetDatabase(info.adapter, source, info.target); err != nil {
+			var refused *CliError
+			if errors.As(err, &refused) {
+				return cliErr(cmd, refused)
+			}
 			return err
 		}
 
@@ -217,6 +219,42 @@ func validateResetSource(target, source string) *CliError {
 		Message: fmt.Sprintf("Database %q is the clone source itself — resetting it onto itself would drop the template and then fail.", target),
 		Hint:    "Use `gtl db template update` to advance the template, or `--from <db_name>` to re-clone it from another database.",
 	}
+}
+
+// resetSourceExists refuses a reset whose clone source is missing. It runs
+// before the worktree database is dropped, so a bad --from or an absent
+// template leaves that database in place.
+func resetSourceExists(adapter database.Adapter, source string) *CliError {
+	exists, err := adapter.Exists(source)
+	if err != nil {
+		return &CliError{
+			Message: fmt.Sprintf("Cannot check for source database %q: %s", source, err),
+			Hint:    "Nothing was dropped.",
+		}
+	}
+	if !exists {
+		return &CliError{
+			Message: fmt.Sprintf("Source database %q does not exist.", source),
+			Hint:    "Nothing was dropped. Create it, or pass --from <db_name> to clone from another database.",
+		}
+	}
+	return nil
+}
+
+// resetDatabase drops target and re-clones it from source. It checks the
+// source again immediately before dropping: the caller's earlier check can be
+// stale by the time a confirmation prompt is answered.
+func resetDatabase(adapter database.Adapter, source, target string) error {
+	if refused := resetSourceExists(adapter, source); refused != nil {
+		return refused
+	}
+	fmt.Printf("==> Dropping %s\n", target)
+	if err := adapter.Drop(target); err != nil {
+		return fmt.Errorf("dropping database: %w", err)
+	}
+
+	fmt.Printf("==> Cloning %s → %s\n", source, target)
+	return adapter.Clone(source, target)
 }
 
 type dbInfo struct {
