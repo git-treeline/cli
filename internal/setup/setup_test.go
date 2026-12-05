@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1827,6 +1828,33 @@ func TestRunHookCommands_MultipleSuccessful(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("expected %s to exist after hook commands", name)
 		}
+	}
+}
+
+// Setup commands and hooks write their stdout to CommandOutput, so a caller
+// whose own stdout carries a protocol can keep child output out of it.
+func TestSetup_CommandOutput_ReceivesSetupAndHookStdout(t *testing.T) {
+	dir := t.TempDir()
+	yml := "project: demo\ncommands:\n  setup:\n    - echo from-setup\nhooks:\n  pre_setup:\n    - echo from-hook\n"
+	if err := os.WriteFile(filepath.Join(dir, ".treeline.yml"), []byte(yml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	s := &Setup{
+		WorktreePath:  dir,
+		ProjectConfig: config.LoadProjectConfigReadOnly(dir),
+		Log:           io.Discard,
+		CommandOutput: &out,
+	}
+
+	if err := s.runHooks("pre_setup"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runSetupCommands(); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "from-hook\nfrom-setup\n" {
+		t.Errorf("CommandOutput = %q, want hook then setup output", got)
 	}
 }
 

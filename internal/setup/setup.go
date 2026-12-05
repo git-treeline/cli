@@ -117,6 +117,11 @@ type Setup struct {
 	// failing (nil on a healthy run). Populated by Run; read by callers
 	// that surface the warning outside the log stream (MCP).
 	DBDegradation *DBDegradation
+
+	// CommandOutput receives the stdout of setup commands and hooks. Nil
+	// means os.Stdout; a caller whose stdout carries a protocol (MCP) must
+	// point it elsewhere.
+	CommandOutput io.Writer
 }
 
 // New creates a Setup that loads .treeline.yml from the worktree path, not the
@@ -1255,21 +1260,32 @@ func (s *Setup) runHooks(name string) error {
 	if !ok || len(cmds) == 0 {
 		return nil
 	}
-	return RunHookCommands(name, cmds, s.WorktreePath, func(f string, a ...any) {
+	return runHookCommands(name, cmds, s.WorktreePath, s.commandOutput(), func(f string, a ...any) {
 		s.log(f, a...)
 	})
+}
+
+func (s *Setup) commandOutput() io.Writer {
+	if s.CommandOutput != nil {
+		return s.CommandOutput
+	}
+	return os.Stdout
 }
 
 // RunHookCommands executes a list of hook commands in the given directory.
 // The log function receives formatted status messages. Returns on first failure.
 func RunHookCommands(hookName string, cmds []string, dir string, log func(string, ...any)) error {
+	return runHookCommands(hookName, cmds, dir, os.Stdout, log)
+}
+
+func runHookCommands(hookName string, cmds []string, dir string, stdout io.Writer, log func(string, ...any)) error {
 	for _, cmdStr := range cmds {
 		if log != nil {
 			log("Hook [%s]: %s", hookName, cmdStr)
 		}
 		cmd := exec.Command("sh", "-c", cmdStr)
 		cmd.Dir = dir
-		cmd.Stdout = os.Stdout
+		cmd.Stdout = stdout
 		cmd.Stderr = os.Stderr
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("hook %s failed: %s: %w", hookName, cmdStr, err)
@@ -1283,7 +1299,7 @@ func (s *Setup) runSetupCommands() error {
 		s.log("Running: %s", cmdStr)
 		cmd := exec.Command("sh", "-c", cmdStr)
 		cmd.Dir = s.WorktreePath
-		cmd.Stdout = os.Stdout
+		cmd.Stdout = s.commandOutput()
 		cmd.Stderr = os.Stderr
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("setup command failed: %s: %w", cmdStr, err)

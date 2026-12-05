@@ -177,6 +177,7 @@ func handleSetup(_ context.Context, req mcplib.CallToolRequest) (*mcplib.CallToo
 	uc := config.LoadUserConfig("")
 	s := setup.NewWithOptions(absPath, mainRepo, uc, setup.Options{DryRun: dryRun})
 	s.Log = io.Discard
+	s.CommandOutput = os.Stderr
 
 	alloc, err := s.Run()
 	if err != nil {
@@ -280,6 +281,7 @@ func handleNew(_ context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolR
 		if alloc == nil && !dryRun {
 			s := setup.New(existingWT, mainRepo, uc)
 			s.Log = io.Discard
+			s.CommandOutput = os.Stderr
 			if _, err := s.Run(); err != nil {
 				return setupErrorResult("Setup failed for existing worktree", err, s), nil
 			}
@@ -338,6 +340,7 @@ func handleNew(_ context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolR
 
 	s := setup.New(wtPath, mainRepo, uc)
 	s.Log = io.Discard
+	s.CommandOutput = os.Stderr
 	alloc, err := s.Run()
 	if err != nil {
 		return setupErrorResult("Setup failed", err, s), nil
