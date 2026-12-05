@@ -91,15 +91,29 @@ var pruneCmd = &cobra.Command{
 		if count == 0 {
 			fmt.Println("Nothing to prune.")
 		} else {
-			removed := removedAllocations(before, reg.Allocations())
+			remaining := reg.Allocations()
+			removed := removedAllocations(before, remaining)
 			teardownRuntimeState(removed)
 			fmt.Printf("Pruned %d stale allocation(s).\n", count)
+			if pruneDropDB {
+				err = dropPrunedDatabases(removed, remaining)
+			}
 		}
 
 		gcDanglingEdges(reg)
 		surfaceOrphanedBranches(reg)
-		return nil
+		return err
 	},
+}
+
+// dropPrunedDatabases drops the databases of allocations a prune removed. A
+// name a surviving allocation still tracks is kept.
+func dropPrunedDatabases(removed, remaining []registry.Allocation) error {
+	allocs := make([]format.Allocation, len(removed))
+	for i, a := range removed {
+		allocs[i] = format.Allocation(a)
+	}
+	return format.DropDatabases(allocs, keptDatabaseNames(remaining, nil))
 }
 
 // prunableAllocations returns the registered allocations whose worktree
