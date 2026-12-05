@@ -424,7 +424,7 @@ func projectAliases(reg *registry.Registry) proxy.AliasSource {
 				continue
 			}
 			seen[wt] = true
-			pc := config.LoadProjectConfig(wt)
+			pc := config.LoadProjectConfigReadOnly(wt)
 			for name, port := range pc.Aliases() {
 				merged[name] = port
 			}

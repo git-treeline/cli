@@ -92,7 +92,7 @@ func Poll() (Snapshot, error) {
 
 		envFile := ""
 		if wt != "" {
-			pc := config.LoadProjectConfig(wt)
+			pc := config.LoadProjectConfigReadOnly(wt)
 			if pc.HasEnvFileConfig() {
 				envFile = pc.EnvFileTarget()
 			}

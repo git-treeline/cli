@@ -713,6 +713,29 @@ func TestHandleResolve_NotFound(t *testing.T) {
 	}
 }
 
+// The env tool reads; it must not migrate a legacy config on disk.
+func TestHandleEnv_DoesNotRewriteLegacyConfig(t *testing.T) {
+	seedRegistry(t)
+
+	dir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dir, ".git"), 0o755)
+	path := filepath.Join(dir, ".treeline.yml")
+	legacy := "project: testapp\ndefault_branch: develop\nenv:\n  PORT: \"{port}\"\n"
+	_ = os.WriteFile(path, []byte(legacy), 0o644)
+
+	req := mcplib.CallToolRequest{}
+	req.Params.Name = "env"
+	req.Params.Arguments = map[string]any{"path": dir, "template": true}
+	if _, err := handleEnv(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+
+	after, _ := os.ReadFile(path)
+	if string(after) != legacy {
+		t.Errorf("env tool rewrote .treeline.yml:\n%s", after)
+	}
+}
+
 func TestHandleEnv_Template(t *testing.T) {
 	seedRegistry(t)
 
