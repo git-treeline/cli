@@ -87,7 +87,7 @@ func TestPrunableAllocations_SkipsUnreadableDirs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := filepath.Join(dir, "volume")
+	parent := filepath.Join(dir, "unreadable")
 	wt := filepath.Join(parent, "live")
 	if err := os.MkdirAll(wt, 0o755); err != nil {
 		t.Fatal(err)

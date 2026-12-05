@@ -375,6 +375,8 @@ gtl prune --merged --drop-db
 
 `--stale` removes allocations for worktrees that no longer exist on disk. `--merged` targets branches already merged into the merge target branch. Treeline auto-detects the merge target via git (works with any remote host), but you can set `merge_target` in `.treeline.yml` if your repo uses something other than `main`/`master` (e.g. `develop`, `staging`).
 
+A worktree counts as gone when its path is missing, and `gtl setup` prunes such allocations automatically. A worktree on a volume that is unmounted or moved also reads as missing, so its allocation is removed and Treeline stops tracking its database. The database itself is not dropped; reconnect the volume and run `gtl setup` in the worktree to allocate it again.
+
 ### 16. Manage worktree databases
 
 ```bash

@@ -440,8 +440,8 @@ func TestRegistry_Prune_NoneStale(t *testing.T) {
 	}
 }
 
-// A worktree that exists but cannot be read (a permission error, an unmounted
-// volume) is not gone, so neither prune may drop its allocation.
+// A worktree that exists but cannot be read (a permission error) is not gone,
+// so neither prune may drop its allocation.
 func TestRegistry_Prune_KeepsWorktreeWhenStatFailsForOtherReasons(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
@@ -451,7 +451,7 @@ func TestRegistry_Prune_KeepsWorktreeWhenStatFailsForOtherReasons(t *testing.T) 
 		"PruneStale": (*Registry).PruneStale,
 	} {
 		t.Run(name, func(t *testing.T) {
-			parent := filepath.Join(t.TempDir(), "volume")
+			parent := filepath.Join(t.TempDir(), "unreadable")
 			wt := filepath.Join(parent, "live-wt")
 			if err := os.MkdirAll(filepath.Join(wt, ".git"), 0o755); err != nil {
 				t.Fatal(err)

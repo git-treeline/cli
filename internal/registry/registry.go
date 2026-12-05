@@ -787,8 +787,12 @@ func (r *Registry) Prune() (int, error) {
 }
 
 // PathIsGone reports whether a Stat error means the path no longer exists.
-// Any other failure — a permission error, an unmounted volume — says nothing
-// about the worktree, so pruning must keep the allocation.
+// Any other failure, such as a permission error, says nothing about the
+// worktree, so pruning must keep the allocation.
+//
+// A missing path is not proof the worktree was deleted: a worktree on a
+// volume that has been unmounted or moved also reports as missing, and is
+// still pruned.
 func PathIsGone(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
