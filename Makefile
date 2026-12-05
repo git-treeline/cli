@@ -1,4 +1,9 @@
 GOBIN ?= $(shell go env GOPATH)/bin
+
+# Run every target with the Go version go.mod names — the one CI installs — so
+# a newer local Go cannot change what lint and vulncheck report.
+export GOTOOLCHAIN ?= go$(shell awk '/^go /{print $$2}' go.mod)
+
 GOLANGCI_LINT_VERSION := v2.11.4
 GOVULNCHECK_VERSION := v1.8.0
 
@@ -14,7 +19,7 @@ vet:
 	go vet ./...
 
 fmt-check:
-	@files="$$(git ls-files '*.go' | xargs gofmt -l)"; \
+	@files="$$(git ls-files '*.go' | xargs "$$(go env GOROOT)/bin/gofmt" -l)"; \
 	if [ -n "$$files" ]; then echo "Run gofmt on:"; echo "$$files"; exit 1; fi
 
 tidy-check:
