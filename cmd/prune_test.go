@@ -77,6 +77,35 @@ func TestPrunableAllocations_SelectsMissingDirs(t *testing.T) {
 	}
 }
 
+// The preview must match what prune removes: a worktree that cannot be read is
+// not listed as prunable.
+func TestPrunableAllocations_SkipsUnreadableDirs(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(dir, "unreadable")
+	wt := filepath.Join(parent, "live")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reg := registry.New(filepath.Join(dir, "registry.json"))
+	if err := reg.Allocate(registry.Allocation{"worktree": wt, "project": "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+
+	if got := prunableAllocations(reg); len(got) != 0 {
+		t.Fatalf("expected no prunable allocs, got %+v", got)
+	}
+}
+
 func TestPrunableAllocations_LegacyPathlessReadOnly(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "registry.json")

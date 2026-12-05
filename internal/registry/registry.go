@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -774,15 +775,26 @@ func (r *Registry) Prune() (int, error) {
 		filtered := make([]Allocation, 0, len(data.Allocations))
 		for _, a := range data.Allocations {
 			wt := GetString(a, "worktree")
-			if _, err := os.Stat(wt); err == nil {
-				filtered = append(filtered, a)
-			} else {
+			if _, err := os.Stat(wt); PathIsGone(err) {
 				count++
+			} else {
+				filtered = append(filtered, a)
 			}
 		}
 		data.Allocations = filtered
 	})
 	return count, err
+}
+
+// PathIsGone reports whether a Stat error means the path no longer exists.
+// Any other failure, such as a permission error, says nothing about the
+// worktree, so pruning must keep the allocation.
+//
+// A missing path is not proof the worktree was deleted: a worktree on a
+// volume that has been unmounted or moved also reports as missing, and is
+// still pruned.
+func PathIsGone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // PruneStale removes allocations where the directory doesn't exist OR the
@@ -818,13 +830,16 @@ func isStaleEntry(a Allocation) bool {
 		return false
 	}
 	info, err := os.Stat(wt)
-	if err != nil || !info.IsDir() {
+	if err != nil {
+		return PathIsGone(err)
+	}
+	if !info.IsDir() {
 		return true
 	}
 	gitMarker, err := os.Stat(filepath.Join(wt, ".git"))
 	if err != nil {
 		// No .git at all — directory is not a git checkout; treat as stale.
-		return true
+		return PathIsGone(err)
 	}
 	if gitMarker.IsDir() {
 		// Standalone clone — directory exists, full repo. Keep.

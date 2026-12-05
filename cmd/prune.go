@@ -114,7 +114,7 @@ func prunableAllocations(reg *registry.Registry) []registry.Allocation {
 		if wt == "" {
 			continue
 		}
-		if _, err := os.Stat(wt); err != nil {
+		if _, err := os.Stat(wt); registry.PathIsGone(err) {
 			out = append(out, a)
 		}
 	}
