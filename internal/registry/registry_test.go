@@ -440,6 +440,42 @@ func TestRegistry_Prune_NoneStale(t *testing.T) {
 	}
 }
 
+// A worktree that exists but cannot be read (a permission error, an unmounted
+// volume) is not gone, so neither prune may drop its allocation.
+func TestRegistry_Prune_KeepsWorktreeWhenStatFailsForOtherReasons(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	for name, prune := range map[string]func(*Registry) (int, error){
+		"Prune":      (*Registry).Prune,
+		"PruneStale": (*Registry).PruneStale,
+	} {
+		t.Run(name, func(t *testing.T) {
+			parent := filepath.Join(t.TempDir(), "volume")
+			wt := filepath.Join(parent, "live-wt")
+			if err := os.MkdirAll(filepath.Join(wt, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			reg := newTestRegistry(t)
+			if err := reg.Allocate(Allocation{"worktree": wt, "project": "myapp", "database": "myapp_live"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(parent, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+
+			count, err := prune(reg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if count != 0 || len(reg.Allocations()) != 1 {
+				t.Fatalf("pruned=%d remaining=%d, want 0 and 1", count, len(reg.Allocations()))
+			}
+		})
+	}
+}
+
 func TestRegistry_Prune_MixedWithMetadata(t *testing.T) {
 	dir := t.TempDir()
 	existing := filepath.Join(dir, "live-wt")
