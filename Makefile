@@ -19,7 +19,7 @@ vet:
 	go vet ./...
 
 fmt-check:
-	@files="$$(git ls-files '*.go' | xargs gofmt -l)"; \
+	@files="$$(git ls-files '*.go' | xargs "$$(go env GOROOT)/bin/gofmt" -l)"; \
 	if [ -n "$$files" ]; then echo "Run gofmt on:"; echo "$$files"; exit 1; fi
 
 tidy-check:
