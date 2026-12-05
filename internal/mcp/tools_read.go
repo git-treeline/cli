@@ -71,7 +71,7 @@ func handleResolve(_ context.Context, req mcplib.CallToolRequest) (*mcplib.CallT
 
 func handleEnv(_ context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
 	absPath := resolvePath(req)
-	pc := config.LoadProjectConfig(absPath)
+	pc := config.LoadProjectConfigReadOnly(absPath)
 	if err := pc.Validate(); err != nil {
 		return mcplib.NewToolResultError(fmt.Sprintf("Invalid project config: %v", err)), nil
 	}
@@ -225,7 +225,7 @@ func handleRoutes(_ context.Context, req mcplib.CallToolRequest) (*mcplib.CallTo
 		return mcplib.NewToolResultError(fmt.Sprintf("Allocation for %s has no ports.", absPath)), nil
 	}
 
-	pc := config.LoadProjectConfig(absPath)
+	pc := config.LoadProjectConfigReadOnly(absPath)
 	uc := config.LoadUserConfig("")
 
 	project := pc.Project()

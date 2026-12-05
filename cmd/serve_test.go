@@ -1,12 +1,38 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/git-treeline/cli/internal/registry"
 	"github.com/git-treeline/cli/internal/service"
 )
+
+// The router daemon polls project aliases in the background; reading them must
+// not migrate a legacy config on disk in someone's git-tracked worktree.
+func TestProjectAliases_DoesNotRewriteLegacyConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".treeline.yml")
+	legacy := "project: demo\ndefault_branch: develop\naliases:\n  docs: 4000\n"
+	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg := registry.New(filepath.Join(t.TempDir(), "registry.json"))
+	if err := reg.Allocate(registry.Allocation{"worktree": dir, "project": "demo"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := projectAliases(reg)(); got["docs"] != 4000 {
+		t.Fatalf("aliases = %v, want docs:4000", got)
+	}
+	after, _ := os.ReadFile(path)
+	if string(after) != legacy {
+		t.Errorf("reading aliases rewrote .treeline.yml:\n%s", after)
+	}
+}
 
 // serveLogsCommand selects the right viewer and args per platform without
 // tailing real files: macOS tails the two launchd log files; Linux reads the
