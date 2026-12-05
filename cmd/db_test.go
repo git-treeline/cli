@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -127,6 +128,55 @@ func TestResetSourceExists(t *testing.T) {
 	}
 	if err := resetSourceExists(adapter, filepath.Join(dir, "absent.db")); err == nil {
 		t.Error("expected refusal for a missing source, got nil")
+	}
+}
+
+func TestResetDatabase(t *testing.T) {
+	adapter, err := database.ForAdapter("sqlite", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	source := filepath.Join(dir, "template.db")
+	target := filepath.Join(dir, "worktree.db")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) string {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	write(target, "old")
+
+	// The source vanished after the caller's check, as it can while a
+	// confirmation prompt waits: the target must survive.
+	if err := resetDatabase(adapter, source, target); err == nil {
+		t.Fatal("expected refusal for a missing source, got nil")
+	}
+	if got := read(target); got != "old" {
+		t.Fatalf("target = %q after a refused reset, want it untouched", got)
+	}
+
+	sqlite, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Skip("sqlite3 unavailable")
+	}
+	if out, err := exec.Command(sqlite, source, "create table widgets(value); insert into widgets values (42);").CombinedOutput(); err != nil {
+		t.Fatalf("creating source database: %v: %s", err, out)
+	}
+	if err := resetDatabase(adapter, source, target); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(sqlite, target, "select value from widgets").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "42" {
+		t.Errorf("target after reset = %q (%v), want the source's row", out, err)
 	}
 }
 

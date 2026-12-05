@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -148,13 +149,11 @@ in .treeline.yml. Use --from to clone from a different database instead.`,
 			return nil
 		}
 
-		fmt.Printf("==> Dropping %s\n", info.target)
-		if err := info.adapter.Drop(info.target); err != nil {
-			return fmt.Errorf("dropping database: %w", err)
-		}
-
-		fmt.Printf("==> Cloning %s → %s\n", source, info.target)
-		if err := info.adapter.Clone(source, info.target); err != nil {
+		if err := resetDatabase(info.adapter, source, info.target); err != nil {
+			var refused *CliError
+			if errors.As(err, &refused) {
+				return cliErr(cmd, refused)
+			}
 			return err
 		}
 
@@ -240,6 +239,22 @@ func resetSourceExists(adapter database.Adapter, source string) *CliError {
 		}
 	}
 	return nil
+}
+
+// resetDatabase drops target and re-clones it from source. It checks the
+// source again immediately before dropping: the caller's earlier check can be
+// stale by the time a confirmation prompt is answered.
+func resetDatabase(adapter database.Adapter, source, target string) error {
+	if refused := resetSourceExists(adapter, source); refused != nil {
+		return refused
+	}
+	fmt.Printf("==> Dropping %s\n", target)
+	if err := adapter.Drop(target); err != nil {
+		return fmt.Errorf("dropping database: %w", err)
+	}
+
+	fmt.Printf("==> Cloning %s → %s\n", source, target)
+	return adapter.Clone(source, target)
 }
 
 type dbInfo struct {
