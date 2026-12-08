@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"os/signal"
 	"sort"
@@ -415,12 +414,12 @@ func renderStatus(ctx context.Context) error {
 // the pool is and, crucially, flags any database shared by more than one
 // worktree — the silent collision that predates fail-loud allocation and the
 // symptom users otherwise can't see. Computed over the whole registry because
-// the DB pool is global, not per-project.
+// the DB pool is global, not per-project. It reports whenever any worktree
+// holds a database, whatever the user strategy: a project can declare
+// "database" in .treeline.yml on a machine whose default is "prefixed", and
+// its worktrees draw on the same pool.
 func renderRedisCapacity(reg *registry.Registry) {
 	uc := config.LoadUserConfig("")
-	if uc.RedisStrategy() != "database" {
-		return
-	}
 
 	byDB := make(map[int][]string)
 	for _, a := range reg.Allocations() {
@@ -457,16 +456,8 @@ func renderRedisCapacity(reg *registry.Registry) {
 	fmt.Println("       or `gtl config set redis.strategy prefixed`, then `gtl reallocate --all-registry --apply`.")
 }
 
-// redisEndpointDisplay removes all URL userinfo before a Redis endpoint is
-// written to status output. Invalid URLs are never echoed because parse errors
-// can themselves contain the original credential-bearing input.
+// redisEndpointDisplay is the Redis endpoint as status may print it; see
+// config.RedisEndpointDisplay.
 func redisEndpointDisplay(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "<invalid Redis URL>"
-	}
-	u.User = nil
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String()
+	return config.RedisEndpointDisplay(raw)
 }
