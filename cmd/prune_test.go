@@ -136,6 +136,38 @@ func TestPrunableAllocations_LegacyPathlessReadOnly(t *testing.T) {
 
 // gcDanglingEdges drops an edge whose endpoints resolve to no live worktree
 // (empty index) and reports nothing when there are no edges at all.
+func TestDropPrunedDatabases(t *testing.T) {
+	dir := t.TempDir()
+	orphan := filepath.Join(dir, "orphan.db")
+	shared := filepath.Join(dir, "shared.db")
+	for _, f := range []string{orphan, shared} {
+		if err := os.WriteFile(f, []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed := []registry.Allocation{{
+		"worktree":         dir,
+		"database":         "orphan.db",
+		"databases":        []any{"orphan.db", "shared.db"},
+		"database_adapter": "sqlite",
+	}}
+	remaining := []registry.Allocation{{
+		"worktree":         filepath.Join(dir, "live"),
+		"database":         "shared.db",
+		"database_adapter": "sqlite",
+	}}
+
+	if err := dropPrunedDatabases(removed, remaining); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Error("expected the pruned allocation's database to be dropped")
+	}
+	if _, err := os.Stat(shared); err != nil {
+		t.Error("expected a database a surviving allocation tracks to be kept")
+	}
+}
+
 func TestGCDanglingEdges_RemovesUnresolvable(t *testing.T) {
 	reg := registry.New(filepath.Join(t.TempDir(), "registry.json"))
 	a := registry.RepoRef{Repo: "acme/api", Branch: "feature"}
