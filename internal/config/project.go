@@ -172,7 +172,64 @@ func (pc *ProjectConfig) Validate() error {
 	if err := pc.validateDatabaseExtra(); err != nil {
 		return err
 	}
+	if err := pc.validateRedis(); err != nil {
+		return err
+	}
 	return pc.validateDottedReferences()
+}
+
+// validateRedis rejects a `redis` block Treeline cannot honor. A project
+// declares a strategy because its app is only isolated under that one, so a
+// misspelled key or value must stop setup instead of falling back to the
+// machine default and sharing a database without saying so.
+func (pc *ProjectConfig) validateRedis() error {
+	raw, present := pc.Data["redis"]
+	if !present || raw == nil {
+		return nil
+	}
+	block, ok := raw.(map[string]any)
+	if !ok {
+		return fmt.Errorf("redis in %s must be a mapping with a `strategy` key", ProjectConfigFile)
+	}
+	for _, key := range sortedKeys(block) {
+		if key != "strategy" {
+			return fmt.Errorf("redis.%s in %s is not supported; the only project-level Redis setting is `strategy`", key, ProjectConfigFile)
+		}
+	}
+	strategy, present := block["strategy"]
+	if !present {
+		return nil
+	}
+	s, ok := strategy.(string)
+	if !ok || (s != "database" && s != "prefixed") {
+		return fmt.Errorf("redis.strategy in %s must be \"database\" or \"prefixed\"", ProjectConfigFile)
+	}
+	if s != "database" {
+		return nil
+	}
+	// A worktree under "database" holds a DB and no prefix, so the token would
+	// render empty in every worktree of this project. A DB index does not scope
+	// Redis pub/sub, so an app that namespaced its channels with the prefix
+	// would lose that the moment the project declared "database".
+	env := pc.EnvTemplate()
+	for _, key := range sortedKeys(env) {
+		if strings.Contains(env[key], "{redis_prefix}") {
+			return fmt.Errorf("env.%s in %s uses {redis_prefix}, which is always empty under `redis.strategy: database`; namespace with {project} and {worktree} instead (a Redis DB does not scope pub/sub channels)",
+				key, ProjectConfigFile)
+		}
+	}
+	return nil
+}
+
+// RedisStrategy returns the Redis isolation strategy the project declares in
+// .treeline.yml, or "" when it leaves the choice to the user config. A project
+// declares one when its app only isolates one way: Sidekiq, for instance, has
+// no key namespace, so it needs "database" whatever the machine default is.
+func (pc *ProjectConfig) RedisStrategy() string {
+	if s, ok := Dig(pc.Data, "redis", "strategy").(string); ok {
+		return s
+	}
+	return ""
 }
 
 func validateProjectRelativePath(field, path string) error {
@@ -1342,7 +1399,7 @@ var projectKnownKeys = map[string]bool{
 	"copy_files": true, "env": true, "hooks": true, "commands": true,
 	"editor": true, "merge_target": true, "worktree_base": true,
 	"aliases": true, "related_repos": true,
-	"provision": true,
+	"provision": true, "redis": true,
 	// Legacy keys accepted during migration
 	"default_branch": true, "setup_commands": true, "start_command": true,
 	"ports_needed": true,

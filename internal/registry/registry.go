@@ -436,6 +436,59 @@ func (r *Registry) AllocateTx(worktree string, compute func(used UsedResources) 
 	return result, nil
 }
 
+// AssignRedisDBTx moves the existing allocation for worktree onto its own Redis
+// database in one locked transaction. pick chooses the index from those every
+// other allocation holds, so two concurrent runs cannot take the same slot.
+// Only the Redis fields change: ports, databases, links and the enrollment
+// identity stay as they are, which a replacement through AllocateTx would not
+// guarantee. An allocation that already holds a database (a concurrent run got
+// there first) keeps it. If pick fails, or the worktree has no allocation,
+// nothing is written.
+//
+// There is deliberately no inverse. A database, once assigned, may already be
+// in an env file that this or a concurrent run wrote; freeing it could hand it
+// to another worktree while this one still uses it.
+func (r *Registry) AssignRedisDBTx(worktree string, pick func(usedDbs []int) (int, error)) (int, error) {
+	resolved := resolvePath(worktree)
+	var db int
+	err := r.withLockE(func(data *RegistryData) error {
+		if err := reservationFor(data, resolved); err != nil {
+			return err
+		}
+		var entry Allocation
+		others := make([]Allocation, 0, len(data.Allocations))
+		for _, a := range data.Allocations {
+			if entry == nil && resolvePath(GetString(a, "worktree")) == resolved {
+				entry = a
+				continue
+			}
+			others = append(others, a)
+		}
+		if entry == nil {
+			return fmt.Errorf("no allocation for %s", resolved)
+		}
+		if held, ok := entry["redis_db"].(float64); ok && held > 0 {
+			db = int(held)
+			return nil
+		}
+		picked, err := pick(allocationsUsedRedisDbs(others))
+		if err != nil {
+			return err
+		}
+		if picked < 1 {
+			return fmt.Errorf("invalid Redis database %d", picked)
+		}
+		entry["redis_db"] = picked
+		entry["redis_prefix"] = nil
+		db = picked
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return db, nil
+}
+
 func (r *Registry) Allocate(entry Allocation) error {
 	return r.withLock(func(data *RegistryData) {
 		// Normalize worktree path to canonical form (resolve symlinks)

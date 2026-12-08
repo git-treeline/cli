@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,6 +126,20 @@ func (uc *UserConfig) RedisURL() string {
 		return s
 	}
 	return "redis://localhost:6379"
+}
+
+// RedisEndpointDisplay removes all URL userinfo before a Redis endpoint is
+// written to status output or an error. Invalid URLs are never echoed because
+// parse errors can themselves contain the original credential-bearing input.
+func RedisEndpointDisplay(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "<invalid Redis URL>"
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
 }
 
 // RedisDatabases returns the number of databases the target Redis is

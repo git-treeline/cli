@@ -678,6 +678,91 @@ func TestAllocateTx_ExcludesReplacedWorktreeFromUsed(t *testing.T) {
 	}
 }
 
+func TestAssignRedisDBTx_ChangesOnlyTheRedisFields(t *testing.T) {
+	reg := newTestRegistry(t)
+	for _, e := range []Allocation{
+		{"worktree": "/tmp/wt/other", "project": "salt", "port": 3010, "ports": []any{3010}, "redis_db": 1},
+		{"worktree": "/tmp/wt/a", "project": "salt", "port": 3020, "ports": []any{3020}, "database": "salt_a", "redis_prefix": "salt:a", "links": map[string]any{"api": "main"}},
+	} {
+		if err := reg.Allocate(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := reg.Find("/tmp/wt/a")
+
+	db, err := reg.AssignRedisDBTx("/tmp/wt/a", func(used []int) (int, error) {
+		if len(used) != 1 || used[0] != 1 {
+			t.Errorf("pick should see the databases other allocations hold, got %v", used)
+		}
+		return 2, nil
+	})
+	if err != nil || db != 2 {
+		t.Fatalf("expected db 2, got %d (%v)", db, err)
+	}
+
+	after := reg.Find("/tmp/wt/a")
+	if got, _ := after["redis_db"].(float64); got != 2 {
+		t.Errorf("expected redis_db 2, got %v", after["redis_db"])
+	}
+	if after["redis_prefix"] != nil {
+		t.Errorf("expected the prefix cleared, got %v", after["redis_prefix"])
+	}
+	for _, key := range []string{"project", "database", "allocated_at"} {
+		if GetString(after, key) != GetString(before, key) {
+			t.Errorf("%s changed: %q → %q", key, GetString(before, key), GetString(after, key))
+		}
+	}
+	if ports := ExtractPorts(after); len(ports) != 1 || ports[0] != 3020 {
+		t.Errorf("ports changed: %v", ports)
+	}
+	if links := LinksFromAllocation(after); links["api"] != "main" {
+		t.Errorf("links changed: %v", links)
+	}
+	if len(reg.Allocations()) != 2 {
+		t.Errorf("expected 2 allocations, got %d", len(reg.Allocations()))
+	}
+}
+
+func TestAssignRedisDBTx_KeepsADatabaseAlreadyHeld(t *testing.T) {
+	reg := newTestRegistry(t)
+	if err := reg.Allocate(Allocation{"worktree": "/tmp/wt/a", "port": 3020, "redis_db": 7}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := reg.AssignRedisDBTx("/tmp/wt/a", func([]int) (int, error) {
+		t.Error("pick ran for an allocation that already holds a database")
+		return 9, nil
+	})
+	if err != nil || db != 7 {
+		t.Fatalf("expected the held db 7, got %d (%v)", db, err)
+	}
+}
+
+func TestAssignRedisDBTx_WritesNothingOnFailure(t *testing.T) {
+	reg := newTestRegistry(t)
+	if err := reg.Allocate(Allocation{"worktree": "/tmp/wt/a", "port": 3020, "redis_prefix": "salt:a"}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(reg.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := reg.AssignRedisDBTx("/tmp/wt/a", func([]int) (int, error) { return 0, errString("pool is full") }); err == nil || err.Error() != "pool is full" {
+		t.Errorf("expected the pick error, got %v", err)
+	}
+	if _, err := reg.AssignRedisDBTx("/tmp/wt/a", func([]int) (int, error) { return 0, nil }); err == nil {
+		t.Error("db0 belongs to the main worktree; expected a refusal")
+	}
+	if _, err := reg.AssignRedisDBTx("/tmp/wt/absent", func([]int) (int, error) { return 3, nil }); err == nil {
+		t.Error("expected an error for a worktree with no allocation")
+	}
+
+	after, err := os.ReadFile(reg.Path)
+	if err != nil || string(before) != string(after) {
+		t.Fatal("a failed assignment changed the registry", err)
+	}
+}
+
 type errString string
 
 func (e errString) Error() string { return string(e) }

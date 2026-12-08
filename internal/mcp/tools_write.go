@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/git-treeline/cli/internal/allocator"
 	"github.com/git-treeline/cli/internal/config"
 	"github.com/git-treeline/cli/internal/format"
 	"github.com/git-treeline/cli/internal/proxy"
@@ -197,17 +198,41 @@ func handleSetup(_ context.Context, req mcplib.CallToolRequest) (*mcplib.CallToo
 		result["database"] = db
 	}
 	addDBDegradation(result, s)
+	addRedisMove(result, alloc, dryRun)
 
 	return jsonResult(result)
 }
 
+// addRedisMove surfaces a worktree's move onto its own Redis database in a
+// tool result. The setup log that carries the restart notice is discarded
+// here, so this is the agent's only channel to learn that REDIS_URL changed
+// under any dev server or worker still running on the old one. A dry run made
+// no move, so it reports only that one would happen.
+func addRedisMove(result map[string]any, alloc *allocator.Allocation, dryRun bool) {
+	if !alloc.RedisMoved {
+		return
+	}
+	result["redis_db"] = alloc.RedisDB
+	if dryRun {
+		result["redis_would_move"] = true
+		return
+	}
+	result["redis_moved"] = true
+	result["redis_warning"] = fmt.Sprintf("this worktree was moved onto its own Redis database (db %d) and REDIS_URL changed; restart its dev server and workers to pick it up", alloc.RedisDB)
+}
+
 // setupErrorResult builds an error tool result, appending the database
 // degradation when setup recorded one — an empty database is very likely why
-// the setup commands failed, and this is the agent's only channel to learn it.
+// the setup commands failed, and this is the agent's only channel to learn it
+// — and a Redis move made before the failure.
 func setupErrorResult(prefix string, err error, s *setup.Setup) *mcplib.CallToolResult {
 	msg := fmt.Sprintf("%s: %v", prefix, err)
 	if s.DBDegradation != nil {
 		msg += " | " + s.DBDegradation.Message()
+	}
+	// A move made before the failure stands, and no later run will report it.
+	if s.RedisMovedTo > 0 {
+		msg += fmt.Sprintf(" | this worktree was moved onto its own Redis database (db %d); re-run setup, then restart its dev server and workers", s.RedisMovedTo)
 	}
 	return mcplib.NewToolResultError(msg)
 }
