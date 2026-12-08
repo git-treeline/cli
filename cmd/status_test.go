@@ -292,3 +292,30 @@ func TestRenderRedisCapacityDoesNotPrintCredentials(t *testing.T) {
 		t.Fatalf("redacted endpoint missing from status output: %q", out)
 	}
 }
+
+// A project can declare `redis.strategy: database` on a machine whose default
+// is "prefixed"; its worktrees draw on the shared pool, so the pool and any
+// collision must still be reported.
+func TestRenderRedisCapacityReportsDatabasesUnderThePrefixedDefault(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GTL_HOME", home)
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"redis":{"strategy":"prefixed","databases":16,"url":"redis://localhost:6379"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registryJSON := `{"version":2,"allocations":[` +
+		`{"project":"salt","worktree_name":"a","redis_db":1},` +
+		`{"project":"salt","worktree_name":"b","redis_db":1},` +
+		`{"project":"club","worktree_name":"c","redis_prefix":"club:c"}]}`
+	reg := registry.New(filepath.Join(home, "registry.json"))
+	if err := os.WriteFile(reg.Path, []byte(registryJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out := captureStdout(t, func() { renderRedisCapacity(reg) })
+	if !strings.Contains(out, "1/15 slots used") {
+		t.Fatalf("pool usage missing under the prefixed default: %q", out)
+	}
+	if !strings.Contains(out, "db1:") {
+		t.Fatalf("shared database not flagged under the prefixed default: %q", out)
+	}
+}

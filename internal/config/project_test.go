@@ -1663,3 +1663,55 @@ func TestLoadProjectConfigReadOnlyQuietPreservesConfigAndSilence(t *testing.T) {
 		t.Fatal("quiet loader rewrote config", err)
 	}
 }
+
+func TestProjectConfig_RedisStrategy(t *testing.T) {
+	cases := []struct {
+		name, redis string
+		want        string
+		wantErr     string
+	}{
+		{"absent", "", "", ""},
+		{"database", "redis:\n  strategy: database\n", "database", ""},
+		{"prefixed", "redis:\n  strategy: prefixed\n", "prefixed", ""},
+		{"empty_block", "redis:\n", "", ""},
+		{"empty_mapping", "redis: {}\n", "", ""},
+		// A typo must stop setup: falling back to the machine default would
+		// leave the app on a shared database without saying so.
+		{"misspelled_value", "redis:\n  strategy: databse\n", "", "redis.strategy"},
+		{"wrong_case", "redis:\n  strategy: Database\n", "", "redis.strategy"},
+		{"null_value", "redis:\n  strategy:\n", "", "redis.strategy"},
+		{"non_string_value", "redis:\n  strategy: 1\n", "", "redis.strategy"},
+		{"misspelled_key", "redis:\n  stratgy: database\n", "", "redis.stratgy"},
+		{"user_level_key", "redis:\n  strategy: database\n  databases: 64\n", "", "redis.databases"},
+		{"scalar_block", "redis: database\n", "", "must be a mapping"},
+		// {redis_prefix} is always empty for a project that declares database.
+		{"prefix_token_under_database", "redis:\n  strategy: database\nenv:\n  CABLE_PREFIX: \"{redis_prefix}\"\n", "", "env.CABLE_PREFIX"},
+		{"prefix_token_under_prefixed", "redis:\n  strategy: prefixed\nenv:\n  CABLE_PREFIX: \"{redis_prefix}\"\n", "prefixed", ""},
+		{"prefix_token_without_declaration", "env:\n  CABLE_PREFIX: \"{redis_prefix}\"\n", "", ""},
+		{"list_block", "redis:\n  - database\n", "", "must be a mapping"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			_ = os.WriteFile(filepath.Join(dir, ".treeline.yml"), []byte("project: myapp\n"+c.redis), 0o644)
+
+			pc := LoadProjectConfig(dir)
+			err := pc.Validate()
+			if c.wantErr == "" {
+				if err != nil {
+					t.Fatalf("expected a valid config, got: %v", err)
+				}
+				if got := pc.RedisStrategy(); got != c.want {
+					t.Errorf("RedisStrategy() = %q, want %q", got, c.want)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected an error mentioning %q, got nil", c.wantErr)
+			}
+			if !strings.Contains(err.Error(), c.wantErr) {
+				t.Errorf("error should mention %q; got: %v", c.wantErr, err)
+			}
+		})
+	}
+}

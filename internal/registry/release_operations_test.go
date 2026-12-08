@@ -155,7 +155,10 @@ func TestReleaseRegistryBindingAndReservation(t *testing.T) {
 	if _, e := reg.AllocateTx(request.Target.Path, func(UsedResources) (Allocation, error) { called = true; return Allocation{}, nil }); e == nil || called {
 		t.Fatal("reserved allocation compute ran")
 	}
-	for _, write := range []func() error{func() error { return reg.Allocate(Allocation{"worktree": request.Target.Path}) }, func() error { return reg.UpdateField(request.Target.Path, "project", "changed") }, func() error { _, e := reg.Release(request.Target.Path); return e }, func() error { _, e := reg.ReleaseMany([]string{request.Target.Path}); return e }, func() error { return reg.SetLink(request.Target.Path, "other", "branch") }} {
+	for _, write := range []func() error{func() error { return reg.Allocate(Allocation{"worktree": request.Target.Path}) }, func() error { return reg.UpdateField(request.Target.Path, "project", "changed") }, func() error { _, e := reg.Release(request.Target.Path); return e }, func() error { _, e := reg.ReleaseMany([]string{request.Target.Path}); return e }, func() error { return reg.SetLink(request.Target.Path, "other", "branch") }, func() error {
+		_, e := reg.AssignRedisDBTx(request.Target.Path, func([]int) (int, error) { return 1, nil })
+		return e
+	}} {
 		if e := write(); e == nil {
 			t.Fatal("reservation mutation accepted")
 		}

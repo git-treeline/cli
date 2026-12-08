@@ -3317,3 +3317,113 @@ func TestManagedDevPostgreSQLSetup(t *testing.T) {
 		})
 	}
 }
+
+// A worktree set up before its project declared `redis.strategy: database`
+// shares db0. The next setup must move it and write the new REDIS_URL, or the
+// declaration would only ever apply to worktrees created afterwards.
+func TestRun_ProjectRedisDatabaseMovesAnExistingWorktree(t *testing.T) {
+	const base = `
+project: test
+env_file:
+  target: .env.local
+  source: .env.local
+env:
+  PORT: "{port}"
+  REDIS_URL: "{redis_url}"
+`
+	s, mainRepo, worktree := testSetup(t, base)
+	_ = os.WriteFile(filepath.Join(mainRepo, ".env.local"), []byte(""), 0o644)
+	s.Allocator.PortFree = func(int) bool { return true }
+
+	first, err := s.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(worktree, ".env.local")
+	if env, _ := os.ReadFile(envPath); !strings.Contains(string(env), `REDIS_URL="redis://localhost:6379"`) {
+		t.Fatalf("fixture should start on the shared db0, got:\n%s", env)
+	}
+
+	_ = os.WriteFile(filepath.Join(mainRepo, ".treeline.yml"), []byte(base+"redis:\n  strategy: database\n"), 0o644)
+	s.ProjectConfig = config.LoadProjectConfig(mainRepo)
+	s.Allocator.ProjectConfig = s.ProjectConfig
+	log := &bytes.Buffer{}
+	s.Log = log
+
+	moved, err := s.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved.RedisDB != 1 || moved.Port != first.Port {
+		t.Errorf("expected db 1 on the same port %d, got db=%d port=%d", first.Port, moved.RedisDB, moved.Port)
+	}
+	env, _ := os.ReadFile(envPath)
+	if !strings.Contains(string(env), `REDIS_URL="redis://localhost:6379/1"`) {
+		t.Errorf("env file should carry the worktree's own database, got:\n%s", env)
+	}
+	if !strings.Contains(log.String(), "onto its own Redis database (db 1)") {
+		t.Errorf("setup should say the Redis database changed, got:\n%s", log.String())
+	}
+}
+
+// The move is written to the registry before the env file. If setup fails in
+// between, the database stays reserved for the worktree: freeing it could hand
+// it to another worktree while an env file written by this or a concurrent run
+// points at it. Setup says the move happened and what to do.
+func TestRun_RedisMoveStandsWhenSetupFailsBeforeTheEnvFile(t *testing.T) {
+	const base = `
+project: test
+env_file:
+  target: .env.local
+  source: .env.local
+env:
+  PORT: "{port}"
+  REDIS_URL: "{redis_url}"
+`
+	s, mainRepo, worktree := testSetup(t, base)
+	_ = os.WriteFile(filepath.Join(mainRepo, ".env.local"), []byte(""), 0o644)
+	s.Allocator.PortFree = func(int) bool { return true }
+	if _, err := s.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if s.RedisMovedTo != 0 {
+		t.Fatalf("a run that moved nothing reported db %d", s.RedisMovedTo)
+	}
+	envPath := filepath.Join(worktree, ".env.local")
+	envBefore, _ := os.ReadFile(envPath)
+
+	// An unresolvable {resolve:...} token fails env rendering, after the move.
+	broken := base + "  API_URL: \"{resolve:no_such_project}\"\nredis:\n  strategy: database\n"
+	_ = os.WriteFile(filepath.Join(mainRepo, ".treeline.yml"), []byte(broken), 0o644)
+	s.ProjectConfig = config.LoadProjectConfig(mainRepo)
+	s.Allocator.ProjectConfig = s.ProjectConfig
+	log := &bytes.Buffer{}
+	s.Log = log
+
+	if _, err := s.Run(); err == nil {
+		t.Fatal("expected setup to fail on the unresolvable token")
+	}
+	if envAfter, _ := os.ReadFile(envPath); string(envAfter) != string(envBefore) {
+		t.Fatalf("fixture should fail before the env file is rewritten, got:\n%s", envAfter)
+	}
+	if db, _ := s.Registry.Find(worktree)["redis_db"].(float64); db != 1 {
+		t.Errorf("the database must stay reserved for the worktree; registry holds %v", s.Registry.Find(worktree)["redis_db"])
+	}
+	if s.RedisMovedTo != 1 {
+		t.Errorf("a failed run must still report the move for callers without the log, got %d", s.RedisMovedTo)
+	}
+	if !strings.Contains(log.String(), "re-run `gtl setup`") {
+		t.Errorf("setup should say how to finish the move, got:\n%s", log.String())
+	}
+
+	// The next successful setup writes the REDIS_URL the registry reserved.
+	_ = os.WriteFile(filepath.Join(mainRepo, ".treeline.yml"), []byte(base+"redis:\n  strategy: database\n"), 0o644)
+	s.ProjectConfig = config.LoadProjectConfig(mainRepo)
+	s.Allocator.ProjectConfig = s.ProjectConfig
+	if _, err := s.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if env, _ := os.ReadFile(envPath); !strings.Contains(string(env), `REDIS_URL="redis://localhost:6379/1"`) {
+		t.Errorf("the next setup should write the reserved database, got:\n%s", env)
+	}
+}

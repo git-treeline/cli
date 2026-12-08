@@ -21,6 +21,7 @@ Edit `.treeline.yml` in your worktree, then use `gtl start`, `gtl env sync`, or 
 | `copy_files` | No — provisioning only | `gtl setup` |
 | `database.*` | No — destructive | `gtl db reset` |
 | `port_count` | No — registry conflict risk | `gtl setup` |
+| `redis.strategy` | No — new worktrees get it at creation; an existing one keeps its stored Redis allocation | `gtl setup` (or `gtl reallocate --apply`, `gtl switch`), then restart the dev server and workers |
 | `project` | Yes — **drift detection** (see below) | Revert `.treeline.yml` when prompted |
 | `hooks` | N/A | Fires when the hook event occurs |
 

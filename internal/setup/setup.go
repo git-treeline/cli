@@ -118,6 +118,12 @@ type Setup struct {
 	// that surface the warning outside the log stream (MCP).
 	DBDegradation *DBDegradation
 
+	// RedisMovedTo is the Redis database this run moved the worktree onto,
+	// or 0 when it made no move. Populated by Run, on failure as well as
+	// success; read by callers that surface the restart notice outside the
+	// log stream (MCP).
+	RedisMovedTo int
+
 	// CommandOutput receives the stdout of setup commands and hooks. Nil
 	// means os.Stdout; a caller whose stdout carries a protocol (MCP) must
 	// point it elsewhere.
@@ -168,6 +174,7 @@ func NewWithOptions(worktreePath string, mainRepo string, uc *config.UserConfig,
 }
 
 func (s *Setup) Run() (*allocator.Allocation, error) {
+	s.RedisMovedTo = 0
 	if s.Options.AllocateOnly && (s.Options.DryRun || s.Allocator.FreshTarget == nil || s.Allocator.FreshLocks == nil) {
 		return nil, fmt.Errorf("allocation-only setup requires fresh creation ownership")
 	}
@@ -230,6 +237,9 @@ func (s *Setup) Run() (*allocator.Allocation, error) {
 	}
 
 	alloc.Branch = branch
+	if alloc.RedisMoved && !s.Options.DryRun {
+		s.RedisMovedTo = alloc.RedisDB
+	}
 	if s.Options.AllocateOnly {
 		return alloc, nil
 	}
@@ -244,6 +254,9 @@ func (s *Setup) Run() (*allocator.Allocation, error) {
 			_ = s.Registry.UpdateField(s.WorktreePath, "branch", alloc.Branch)
 		}
 		s.log("Reusing existing allocation for '%s'", worktreeName)
+		if alloc.RedisMoved {
+			s.log("Moved '%s' onto its own Redis database (db %d); restart its dev server and workers to pick up the new REDIS_URL", worktreeName, alloc.RedisDB)
+		}
 	} else if hadExisting && !alloc.Reused {
 		if len(alloc.Ports) > 1 {
 			s.log("Previous ports were in use by another process, re-allocated to %s for '%s'", format.JoinInts(alloc.Ports, ", "), worktreeName)
@@ -274,6 +287,10 @@ func (s *Setup) Run() (*allocator.Allocation, error) {
 		if !alloc.Reused {
 			_, _ = s.Registry.Release(s.WorktreePath)
 			s.log("Rolled back allocation due to error")
+		} else if alloc.RedisMoved {
+			// The move stands: the database stays reserved for this worktree
+			// and whatever next renders its env file writes the new REDIS_URL.
+			s.log("Setup failed after the Redis move; re-run `gtl setup` for '%s', then restart its dev server and workers", worktreeName)
 		}
 		return nil, err
 	}
@@ -631,6 +648,9 @@ func (s *Setup) printDryRun(alloc *allocator.Allocation, redisURL string) error 
 
 	if alloc.Reused {
 		s.log("[dry-run] Would reuse existing allocation for '%s'", worktreeName)
+		if alloc.RedisMoved {
+			s.log("[dry-run] Would move '%s' onto its own Redis database (db %d)", worktreeName, alloc.RedisDB)
+		}
 	} else {
 		s.log("[dry-run] Would allocate for '%s'", worktreeName)
 	}

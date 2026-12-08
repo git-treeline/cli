@@ -89,6 +89,11 @@ type Allocation struct {
 	// even when the config's template name has since changed.
 	MainWorktree bool
 	Reused       bool
+	// RedisMoved is true when a reused allocation was moved off the shared
+	// db0 onto its own Redis database during this run (or, in a dry run, would
+	// be), so the caller can say that REDIS_URL changes under any server still
+	// running on the old one.
+	RedisMoved bool
 }
 
 // PrimaryDatabase returns the first database in the allocation — the one
@@ -240,7 +245,7 @@ func (al *Allocator) Allocate(worktreePath, worktreeName string, mainWorktree bo
 	} else if existing, err := al.reuseExisting(worktreePath, worktreeName, mainWorktree, b, devPolicy); err != nil {
 		return nil, err
 	} else if existing != nil {
-		return existing, nil
+		return al.requireRedisDatabase(existing, mainWorktree, devPolicy)
 	}
 	if al.ReuseOnly {
 		return nil, fmt.Errorf("retained allocation cannot be reused without resource changes")
@@ -813,11 +818,66 @@ func CheckPortsListening(ports []int) bool {
 	return false
 }
 
+// redisStrategy is the strategy that governs this project's worktrees: the one
+// the project declares in .treeline.yml, otherwise the machine-wide user
+// setting. The project wins because only it knows whether its app can honor a
+// key prefix; a machine default cannot.
+func (al *Allocator) redisStrategy() string {
+	if s := al.ProjectConfig.RedisStrategy(); s != "" {
+		return s
+	}
+	return al.UserConfig.RedisStrategy()
+}
+
+// requireRedisDatabase moves a reused allocation onto its own Redis database
+// when the project declares `redis.strategy: database` and the allocation
+// holds none: it was made before the declaration and shares db0 with every
+// other such worktree. Without this the declaration would never reach a
+// worktree that already exists, since reuse keeps what is stored. Only the
+// Redis fields change; ports and databases are kept.
+//
+// The project's declaration is what triggers it, not the user's strategy. The
+// declaration says the app cannot be isolated any other way, and validation
+// has already established that its env does not use {redis_prefix}, which the
+// move empties. The user setting is a default for new allocations; a worktree
+// made under another default may belong to an app that applies its prefix, so
+// it is left as it is.
+//
+// It only ever adds isolation. An allocation that holds a database keeps it
+// whatever the strategy. Main worktrees own db0, and app-managed dev
+// allocations are bound to their prefix by policy, so both are left alone.
+//
+// The move is not undone if the caller then fails. The registry is written
+// before the env file, so a failure in between leaves the worktree holding a
+// database its REDIS_URL does not point at yet: a reserved slot, corrected by
+// the next successful setup. Freeing it instead would risk the one thing this
+// exists to prevent, two worktrees on one database.
+func (al *Allocator) requireRedisDatabase(alloc *Allocation, mainWorktree bool, devPolicy *devresources.Policy) (*Allocation, error) {
+	if devPolicy != nil || mainWorktree || alloc.MainWorktree || alloc.RedisDB > 0 || al.ProjectConfig.RedisStrategy() != "database" {
+		return alloc, nil
+	}
+	if al.ReuseOnly {
+		return nil, fmt.Errorf("retained allocation no longer matches project configuration")
+	}
+	var db int
+	var err error
+	if al.DryRun {
+		db, err = al.nextAvailableRedisDBFrom(al.Registry.UsedRedisDbs())
+	} else {
+		db, err = al.Registry.AssignRedisDBTx(alloc.Worktree, al.nextAvailableRedisDBFrom)
+	}
+	if err != nil {
+		return nil, err
+	}
+	alloc.RedisDB, alloc.RedisPrefix, alloc.RedisMoved = db, "", true
+	return alloc, nil
+}
+
 // allocateRedisFrom picks Redis isolation against a caller-supplied set of
 // already-used database indices. The transactional allocateNew path passes the
 // in-lock snapshot so DB selection cannot silently collide with a concurrent run.
 func (al *Allocator) allocateRedisFrom(worktreeName string, usedDbs []int) (int, string, error) {
-	if al.UserConfig.RedisStrategy() == "database" {
+	if al.redisStrategy() == "database" {
 		db, err := al.nextAvailableRedisDBFrom(usedDbs)
 		if err != nil {
 			return 0, "", err
@@ -848,9 +908,23 @@ func (al *Allocator) nextAvailableRedisDBFrom(usedDbs []int) (int, error) {
 }
 
 // redisExhaustedError explains that the "database" strategy has run out of
-// Redis slots and points at the two durable fixes: grow the Redis database
-// count, or switch to key-prefix isolation (which has no such ceiling).
+// Redis slots and points at the durable fixes. Growing the pool always works.
+// The other way out depends on who chose the strategy: a user can switch the
+// machine to key prefixes, but a project that declares "database" is not
+// governed by that setting, so its way out is to free slots. A real setup has
+// already pruned allocations whose directory is gone (a dry run has not), so
+// that means releasing worktrees that still exist.
 func (al *Allocator) redisExhaustedError(capacity, used int) error {
+	alternative := "    • Switch to key-prefix isolation (no database ceiling):\n" +
+		"        gtl config set redis.strategy prefixed\n" +
+		"        gtl reallocate --all-registry --apply"
+	if al.ProjectConfig.RedisStrategy() == "database" {
+		alternative = "    • Free slots — " + config.ProjectConfigFile + " sets `redis.strategy: database`, so this\n" +
+			"      project cannot fall back to key prefixes. Release worktrees you no\n" +
+			"      longer use (`gtl status` lists which hold a Redis DB):\n" +
+			"        gtl release <path>\n" +
+			"        gtl prune --merged"
+	}
 	return fmt.Errorf(
 		"no free Redis database: all %d slot(s) on %s are in use (%d worktree(s) allocated)\n\n"+
 			"  The \"database\" strategy isolates each worktree onto its own Redis DB, but\n"+
@@ -858,10 +932,8 @@ func (al *Allocator) redisExhaustedError(capacity, used int) error {
 			"    • Grow the pool — raise `databases` in redis.conf, restart Redis, then:\n"+
 			"        gtl config set redis.databases <N>\n"+
 			"        gtl reallocate --all-registry --apply\n\n"+
-			"    • Switch to key-prefix isolation (no database ceiling):\n"+
-			"        gtl config set redis.strategy prefixed\n"+
-			"        gtl reallocate --all-registry --apply",
-		capacity-1, al.UserConfig.RedisURL(), used, capacity, capacity-1)
+			"%s",
+		capacity-1, config.RedisEndpointDisplay(al.UserConfig.RedisURL()), used, capacity, capacity-1, alternative)
 }
 
 var sanitizeRe = regexp.MustCompile(`[^a-zA-Z0-9_]`)

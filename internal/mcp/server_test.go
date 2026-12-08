@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/git-treeline/cli/internal/allocator"
 	"github.com/git-treeline/cli/internal/registry"
 	"github.com/git-treeline/cli/internal/setup"
 	"github.com/git-treeline/cli/internal/supervisor"
@@ -1343,5 +1345,55 @@ func TestHandleLinkAndUnlinkReportLegacySupervisor(t *testing.T) {
 		if data["restarted"] != false || !strings.Contains(diagnostic, "gtl stop --kill then gtl start") {
 			t.Fatalf("%s lost restart remediation: %v", name, data)
 		}
+	}
+}
+
+// The MCP setup tool discards the setup log, so the result is the only place
+// an agent can learn that REDIS_URL changed under a running server.
+func TestAddRedisMove(t *testing.T) {
+	moved := map[string]any{}
+	addRedisMove(moved, &allocator.Allocation{RedisDB: 3, RedisMoved: true}, false)
+	if moved["redis_moved"] != true || moved["redis_db"] != 3 {
+		t.Errorf("expected the move and its database in the result, got %v", moved)
+	}
+	if warning, _ := moved["redis_warning"].(string); !strings.Contains(warning, "restart") {
+		t.Errorf("expected a restart notice, got %q", warning)
+	}
+
+	// A dry run changed nothing: it must not say the worktree moved, or tell
+	// the agent to restart anything.
+	preview := map[string]any{}
+	addRedisMove(preview, &allocator.Allocation{RedisDB: 3, RedisMoved: true}, true)
+	if preview["redis_would_move"] != true || preview["redis_db"] != 3 {
+		t.Errorf("expected a dry run to preview the move, got %v", preview)
+	}
+	if _, said := preview["redis_moved"]; said {
+		t.Errorf("a dry run reported a move that did not happen: %v", preview)
+	}
+	if _, said := preview["redis_warning"]; said {
+		t.Errorf("a dry run told the agent to restart: %v", preview)
+	}
+
+	unmoved := map[string]any{}
+	addRedisMove(unmoved, &allocator.Allocation{RedisDB: 3}, false)
+	if len(unmoved) != 0 {
+		t.Errorf("an allocation that was not moved should add nothing, got %v", unmoved)
+	}
+}
+
+// A move made before setup failed stands, and no later run reports it, so the
+// error result has to.
+func TestSetupErrorResultReportsARedisMove(t *testing.T) {
+	failed := &setup.Setup{RedisMovedTo: 4}
+	text := extractText(t, setupErrorResult("Setup failed", errors.New("boom"), failed))
+	for _, want := range []string{"boom", "db 4", "re-run setup", "restart"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("error result should mention %q, got %q", want, text)
+		}
+	}
+
+	plain := extractText(t, setupErrorResult("Setup failed", errors.New("boom"), &setup.Setup{}))
+	if strings.Contains(plain, "Redis") {
+		t.Errorf("a failure with no move should not mention Redis, got %q", plain)
 	}
 }

@@ -706,6 +706,9 @@ database:
   extra:
     test: "{database.name}_test"
 
+redis:
+  strategy: database      # Sidekiq has no key namespace: each worktree needs its own Redis DB
+
 copy_files:
   - config/master.key
 
@@ -836,6 +839,7 @@ See [Framework examples](#framework-examples) for complete examples. Available f
 | `database.template` | Source database to clone from (omit if no DB needed) |
 | `database.name` | Naming pattern for the worktree's database — `{template}_{worktree}` — with `{template}` `{worktree}` `{project}` tokens. Mints `{database.name}` (alias `{database}`). Reads the older `database.pattern` key and migrates it in place |
 | `database.extra` | Auxiliary databases (e.g. a Rails test DB), either a map of `name: pattern` entries — each minting `{database.extra.<name>}` — or a list of patterns, each minting `{database_N}` by position. Same tokens as `database.name` plus `{database.name}` (alias `{database}`) — extras render independently of each other, so one extra cannot reference another. Treeline names them, tracks them, and drops them on `release --drop-db` (including `_0..N` parallel-test shards), but never creates them |
+| `redis.strategy` | `database` or `prefixed`. Sets how this project's worktrees are isolated in Redis, overriding the user config's `redis.strategy`. Omit it to follow the user config. Any other key or value under `redis` is a config error, as is `{redis_prefix}` in `env` alongside `database` — see [Redis namespacing](#redis-namespacing-optional) |
 | `copy_files` | Project-relative files copied from main repo to worktree. Paths must remain inside both roots; absolute paths, `..` components, and escaping symlinks are rejected |
 | `env` | Key-value pairs written to the env file, with token interpolation |
 | `commands.setup` | Shell commands run in the worktree after setup |
@@ -962,6 +966,25 @@ gtl reallocate --all-registry --apply
 ```
 
 Configure in your user config under `redis.strategy` and `redis.databases`.
+
+The user config is a machine-wide default, and it cannot know which apps honor a key prefix. A project whose app only isolates one way should say so in `.treeline.yml`, where it applies on every machine:
+
+```yaml
+redis:
+  strategy: database
+```
+
+The project's declaration overrides the user config for that project's worktrees. Under `prefixed`, the app has to apply `{redis_prefix}` to its own keys; `{redis_url}` alone points every worktree at DB 0. If the app reads only `{redis_url}`, declare `database`.
+
+Under `database`, `{redis_prefix}` is empty, so a project that declares `database` cannot use that token in `env` — setup rejects it. A Redis DB does not scope pub/sub channels; namespace those with `{project}` and `{worktree}`. Main worktrees always use DB 0, whatever the strategy.
+
+A worktree allocated before its project declared `database` holds a prefix and still shares DB 0. Its next `gtl setup` (or `gtl reallocate --apply`) moves it onto its own DB, keeps its ports and databases, and rewrites the env file; restart its dev server and workers to pick up the new `REDIS_URL`. `gtl switch` runs the same step. `gtl start`, `gtl restart`, `gtl env sync` and `gtl refresh` do not: they render the env file from the allocation as stored, so run `gtl setup` once in each existing worktree.
+
+The declaration is read from the worktree's own `.treeline.yml`, so a worktree on a branch that predates it is not moved until that branch has it — merge or rebase first. If the pool is full, that setup fails with the same explicit error as `gtl new` until a slot is freed. If setup fails after the move, the DB stays reserved for the worktree; whatever next renders its env file — `gtl setup`, or `gtl start`, `gtl restart` and `gtl env sync` — writes the new `REDIS_URL`, and anything started before that needs a restart.
+
+Only the project's declaration moves an existing worktree. Changing the user config's `redis.strategy` applies to worktrees allocated afterwards; reusing an allocation otherwise keeps the Redis isolation it has, and never takes a DB away — including when the worktree later switches to a branch without the declaration, where `{redis_prefix}` then renders empty.
+
+Treeline does not clear a Redis DB when its worktree is released, so a slot can still hold the previous worktree's keys. Clear it before first use if that matters to your app (`redis-cli -n <db> flushdb`).
 
 ## Use with AI agents
 
