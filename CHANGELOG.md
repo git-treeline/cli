@@ -1,8 +1,9 @@
-## [Unreleased]
+## [0.61.1]
 
 - **Checked releases drop databases for projects that name no database coordinates.** Since 0.59.2, `gtl release start`/`resume` with database cleanup refused at preflight unless `.treeline.yml` set all of `database.host`, `database.port` and `database.user`, so most projects could not archive a worktree that held a PostgreSQL database. An unset coordinate is now bound to the value setup used when it created the database: libpq's defaults for the PostgreSQL client gtl runs, made explicit as the `/tmp` socket directory, port 5432 and the current user. Those values are stated only for macOS clients from Postgres.app, Homebrew and the EDB installer; other builds (Linux distributions, Nix) move the socket directory, so they still need the coordinates in config. Any `PG*` environment variable other than `PGPASSWORD` and `PGPASSFILE` still refuses the drop, as before. A config that sets all three behaves as before, and the stored database revision is unchanged, so an operation blocked by the old rule completes with `gtl release resume <operation-id>`; no config change is needed. The refusal is still recorded on the next phase (often `pre_release_hook`, `blocked`/`failed`) although no hook ran.
 - **Release refusals say why.** When the preflight refuses, `gtl release start` and `resume` print one stderr line, `gtl: release refused: <reason>: <text>`, with a stable reason such as `database_unbound`, `pg_environment`, `config_changed`, `hooks_changed`, `target_changed`, `managed_hosts`, `hosts_privilege` or `supervisor`. The text never includes paths, hosts, users or environment values. JSON on stdout is unchanged.
 - **`gtl release inspect --drop-db` refuses a database that start would refuse**, before the caller reserves anything. It exits with the existing `config_unavailable` refusal and prints the reason line; inspect still starts no process and writes nothing.
+- **The CLI builds with Go 1.26.12 and `golang.org/x/net` 0.64.0**, which carry fixes for `net/http` vulnerabilities reported by govulncheck.
 
 ## [0.61.0]
 
