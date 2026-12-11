@@ -221,55 +221,63 @@ func remainingReleasePhase(op registry.ReleaseOperation, name registry.ReleasePh
 	return false
 }
 
-func (d *releaseDriver) preflight(ctx context.Context, op registry.ReleaseOperation) registry.PhaseResult {
+// preflight returns the gate result and, when it refuses, a reason code (the
+// reason* constants) naming why. The code is printed, never recorded: the receipt keeps its codes.
+func (d *releaseDriver) preflight(ctx context.Context, op registry.ReleaseOperation) (registry.PhaseResult, string) {
 	blocked := registry.PhaseResult{State: "blocked", Code: "failed"}
 	if err := validateManagedDevRelease(op); err != nil {
-		return blocked
+		return blocked, reasonManagedDev
 	}
-	if ctx.Err() != nil || d.registry == nil || registry.VerifyReleaseTarget(op.Target) != nil {
-		return blocked
+	if ctx.Err() != nil {
+		return blocked, reasonCancelled
+	}
+	if d.registry == nil {
+		return blocked, reasonUnconfigured
+	}
+	if registry.VerifyReleaseTarget(op.Target) != nil {
+		return blocked, reasonTargetChanged
 	}
 	current, err := d.registry.GetRelease(op.OperationID)
 	if err != nil || current == nil || !reflect.DeepEqual(*current, op) {
-		return blocked
+		return blocked, reasonOperationChanged
 	}
 	if remainingReleasePhase(op, registry.PhaseWorktree) {
 		if d.validateRemoval == nil {
-			return blocked
+			return blocked, reasonUnconfigured
 		}
 		if _, err := d.validateRemoval(op.Target.Path); err != nil {
-			return registry.PhaseResult{State: "blocked", Code: "identity_changed"}
+			return registry.PhaseResult{State: "blocked", Code: "identity_changed"}, reasonRemovalRefused
 		}
 	}
 	if op.Allocation.Kind == "unallocated" {
-		return registry.PhaseResult{State: "completed", Code: "ok"}
+		return registry.PhaseResult{State: "completed", Code: "ok"}, ""
 	}
 	if op.Snapshot == nil || op.RuntimeBinding == nil {
-		return blocked
+		return blocked, reasonAllocationChanged
 	}
 	if remainingReleasePhase(op, registry.PhasePreHook) || remainingReleasePhase(op, registry.PhasePostHook) {
 		plan, err := loadReleaseHookPlan(op.Target.Path)
 		if err != nil || plan.digest() != op.HooksDigest {
-			return registry.PhaseResult{State: "blocked", Code: "config_changed"}
+			return registry.PhaseResult{State: "blocked", Code: "config_changed"}, reasonHooksChanged
 		}
 		if (len(plan.pre) > 0 || len(plan.post) > 0) && d.hooks.RunHook == nil {
-			return blocked
+			return blocked, reasonUnconfigured
 		}
 	}
 	if remainingReleasePhase(op, registry.PhaseSupervisor) && op.RuntimeBinding.Kind != "never_started" {
 		a := d.runtimeFor(op)
 		record, ok := a.record(ctx, op)
 		if !ok || record.Owner == nil {
-			return blocked
+			return blocked, reasonSupervisor
 		}
 		if record.State != runtimeowner.Completed && (record.State != runtimeowner.Owned || a.Probe == nil || !a.Probe(ctx, *record.Owner)) {
-			return blocked
+			return blocked, reasonSupervisor
 		}
 	}
 	if remainingReleasePhase(op, registry.PhaseDatabases) {
 		keep, err := d.databases.survivors(op)
 		if err != nil {
-			return blocked
+			return blocked, reasonAllocationChanged
 		}
 		_, err = format.DropDatabasesChecked(ctx, op.Target.Path, *op.Snapshot, keep, format.DatabaseCleanupCheck{ConfigRevision: op.DatabaseConfigRevision, ValidateOnly: true, NewAdapter: d.databases.NewAdapter, BeforeDrop: func() error {
 			if registry.VerifyReleaseTarget(op.Target) != nil {
@@ -279,19 +287,19 @@ func (d *releaseDriver) preflight(ctx context.Context, op registry.ReleaseOperat
 		}})
 		if err != nil {
 			if errors.Is(err, format.ErrDatabaseCleanupConfig) {
-				return registry.PhaseResult{State: "blocked", Code: "config_changed"}
+				return registry.PhaseResult{State: "blocked", Code: "config_changed"}, reasonConfigChanged
 			}
-			return blocked
+			return blocked, databaseCleanupReason(err)
 		}
 	}
 	if !d.skipHosts && remainingReleasePhase(op, registry.PhaseHosts) {
 		domain := strings.ToLower(d.hosts.Domain)
 		if !releaseHostsDomainValid(domain) {
-			return registry.PhaseResult{State: "blocked", Code: "config_changed"}
+			return registry.PhaseResult{State: "blocked", Code: "config_changed"}, reasonManagedHosts
 		}
 		desired, err := d.hosts.desiredExcluding(domain, &op)
 		if err != nil {
-			return blocked
+			return blocked, reasonManagedHosts
 		}
 		read := d.hosts.Read
 		if read == nil {
@@ -299,7 +307,7 @@ func (d *releaseDriver) preflight(ctx context.Context, op registry.ReleaseOperat
 		}
 		snapshot, err := read()
 		if err != nil {
-			return blocked
+			return blocked, reasonManagedHosts
 		}
 		released := strings.ToLower(proxy.RouteKey(op.Snapshot.Project, op.Snapshot.Branch) + "." + domain)
 		// Unknown managed aliases may reflect changed routing configuration.
@@ -307,22 +315,22 @@ func (d *releaseDriver) preflight(ctx context.Context, op registry.ReleaseOperat
 		managed := normalizedReleaseHosts(snapshot.Hostnames())
 		for _, host := range managed {
 			if host != released && !slices.Contains(desired, host) {
-				return registry.PhaseResult{State: "blocked", Code: "config_changed"}
+				return registry.PhaseResult{State: "blocked", Code: "config_changed"}, reasonManagedHosts
 			}
 		}
 		if op.Snapshot.Project != "" && slices.Contains(managed, released) && !slices.Equal(managed, desired) {
 			if d.checkHosts == nil {
-				return blocked
+				return blocked, reasonUnconfigured
 			}
 			if err := d.checkHosts(snapshot); err != nil {
 				if errors.Is(err, service.ErrHostsPrivilegeRequired) {
-					return registry.PhaseResult{State: "blocked", Code: "privilege_required"}
+					return registry.PhaseResult{State: "blocked", Code: "privilege_required"}, reasonHostsPrivilege
 				}
-				return blocked
+				return blocked, reasonManagedHosts
 			}
 		}
 	}
-	return registry.PhaseResult{State: "completed", Code: "ok"}
+	return registry.PhaseResult{State: "completed", Code: "ok"}, ""
 }
 
 func (d *releaseDriver) run(ctx context.Context, op registry.ReleaseOperation, phase registry.ReleasePhase) registry.PhaseResult {

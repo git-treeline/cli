@@ -84,6 +84,7 @@ func newPublicReleaseCommand(registryPath string, factory releaseExecutorFactory
 			} else {
 				_, err = executor.Start(cmd.Context(), intent)
 			}
+			printReleaseReason(cmd.ErrOrStderr(), err)
 			code := publicReleaseErrorCode(err)
 			latest, readErr := reg.GetRelease(response.OperationID)
 			if readErr != nil {

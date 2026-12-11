@@ -19,7 +19,13 @@ import (
 
 func executePublicRelease(t *testing.T, command *cobra.Command, input string, args ...string) (releaseStatus, error) {
 	t.Helper()
-	var out bytes.Buffer
+	status, _, err := executePublicReleaseStderr(t, command, input, args...)
+	return status, err
+}
+
+func executePublicReleaseStderr(t *testing.T, command *cobra.Command, input string, args ...string) (releaseStatus, string, error) {
+	t.Helper()
+	var out, stderr bytes.Buffer
 	root := &cobra.Command{Use: "fixture", SilenceErrors: true, SilenceUsage: true,
 		PersistentPreRunE: func(*cobra.Command, []string) error {
 			t.Fatal("release inherited root configuration hooks")
@@ -30,7 +36,7 @@ func executePublicRelease(t *testing.T, command *cobra.Command, input string, ar
 	root.AddCommand(command)
 	root.SetIn(strings.NewReader(input))
 	root.SetOut(&out)
-	root.SetErr(&out)
+	root.SetErr(&stderr)
 	root.SetArgs(append([]string{command.Name()}, args...))
 	err := root.Execute()
 	var status releaseStatus
@@ -40,7 +46,7 @@ func executePublicRelease(t *testing.T, command *cobra.Command, input string, ar
 	if status.Schema != 1 {
 		t.Fatalf("unexpected schema %d", status.Schema)
 	}
-	return status, err
+	return status, stderr.String(), err
 }
 
 func publicRequestJSON(t *testing.T, request registry.ReleaseRequest) string {

@@ -88,6 +88,14 @@ func newReleaseInspectCommand(registryPath string) *cobra.Command {
 					if err != nil {
 						return releaseRefusal("config_unavailable")
 					}
+					// Refuse a database start would refuse, before the caller
+					// reserves the target. Builds the adapter only; no process runs.
+					if len(registry.ExtractDatabases(allocation)) > 0 {
+						if err := format.ValidateDatabaseCleanupBinding(path, registry.GetString(allocation, "database_adapter")); err != nil {
+							writeReleaseReason(cmd.ErrOrStderr(), databaseCleanupReason(err))
+							return releaseRefusal("config_unavailable")
+						}
+					}
 				}
 			}
 			if policy.RemoveWorktree {

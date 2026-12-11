@@ -34,8 +34,8 @@ func fakeTrackedReleaseFactory(t *testing.T, run func(context.Context, registry.
 				t.Fatal("borrowed lifecycle locks reacquired")
 				return nil, nil
 			},
-			Preflight: func(context.Context, registry.ReleaseOperation) registry.PhaseResult {
-				return registry.PhaseResult{State: "completed", Code: "ok"}
+			Preflight: func(context.Context, registry.ReleaseOperation) (registry.PhaseResult, string) {
+				return registry.PhaseResult{State: "completed", Code: "ok"}, ""
 			},
 			RunPhase: run,
 		}, nil

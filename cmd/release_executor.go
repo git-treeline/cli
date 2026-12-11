@@ -3,9 +3,14 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"reflect"
 	"slices"
 
+	"github.com/git-treeline/cli/internal/database"
+	"github.com/git-treeline/cli/internal/format"
 	"github.com/git-treeline/cli/internal/registry"
 )
 
@@ -16,17 +21,88 @@ type releaseExecutor struct {
 	Registry  *registry.Registry
 	HeldLocks *registry.LifecycleLocks
 	Acquire   func(context.Context, []string) (*registry.LifecycleLocks, error)
-	Preflight func(context.Context, registry.ReleaseOperation) registry.PhaseResult
+	// Preflight returns the gate result and, for a refusal, a reason code.
+	Preflight func(context.Context, registry.ReleaseOperation) (registry.PhaseResult, string)
 	RunPhase  func(context.Context, registry.ReleaseOperation, registry.ReleasePhase) registry.PhaseResult
 	// RecoverSupervisor only observes a durable exact-generation outcome. It must never send shutdown or replay hooks.
 	RecoverSupervisor func(context.Context, registry.ReleaseOperation) bool
 }
 
-type releaseExecutionError struct{ Code string }
+// Reason is a releaseReason code for a refused preflight gate. It travels only
+// to stderr; Code stays the contract value.
+type releaseExecutionError struct{ Code, Reason string }
 
 func (e *releaseExecutionError) Error() string { return e.Code }
 
 func releaseRefusal(code string) error { return &releaseExecutionError{Code: code} }
+
+// Reason codes for a refused release preflight. They are printed as
+// "gtl: release refused: <code>: <text>" and are stable for scripts; the texts
+// are fixed so they never carry a path, host, user or environment value.
+const (
+	reasonDatabaseUnbound   = "database_unbound"
+	reasonPGEnvironment     = "pg_environment"
+	reasonDatabasePlan      = "database_plan"
+	reasonConfigChanged     = "config_changed"
+	reasonHooksChanged      = "hooks_changed"
+	reasonTargetChanged     = "target_changed"
+	reasonRemovalRefused    = "removal_refused"
+	reasonOperationChanged  = "operation_changed"
+	reasonAllocationChanged = "allocation_changed"
+	reasonManagedHosts      = "managed_hosts"
+	reasonHostsPrivilege    = "hosts_privilege"
+	reasonSupervisor        = "supervisor"
+	reasonManagedDev        = "managed_dev"
+	reasonCancelled         = "cancelled"
+	reasonUnconfigured      = "unconfigured"
+)
+
+var releaseReasonText = map[string]string{
+	reasonDatabaseUnbound:   "database.host, database.port or database.user is unset and the creation defaults cannot be stated for this PostgreSQL client; set them in .treeline.yml",
+	reasonPGEnvironment:     "a PG* environment variable other than PGPASSWORD or PGPASSFILE is set and could redirect the database connection",
+	reasonDatabasePlan:      "the database cleanup plan could not be prepared",
+	reasonConfigChanged:     "the database settings in .treeline.yml changed since the request was captured",
+	reasonHooksChanged:      "the release hooks in .treeline.yml changed since the request was captured",
+	reasonTargetChanged:     "the worktree directory or its Git identity changed",
+	reasonRemovalRefused:    "the worktree cannot be removed as requested",
+	reasonOperationChanged:  "the retained operation changed during this run",
+	reasonAllocationChanged: "the allocation or other worktrees' databases could not be confirmed",
+	reasonManagedHosts:      "the managed hosts entries or router domain changed or could not be read",
+	reasonHostsPrivilege:    "updating the managed hosts entries needs administrator privilege",
+	reasonSupervisor:        "the dev server supervisor is still running or could not be verified",
+	reasonManagedDev:        "the managed development release checks refused the target",
+	reasonCancelled:         "the request was cancelled",
+	reasonUnconfigured:      "this release executor is missing a required component",
+}
+
+// databaseCleanupReason names a refused checked-cleanup plan.
+func databaseCleanupReason(err error) string {
+	switch {
+	case errors.Is(err, database.ErrCleanupAmbient):
+		return reasonPGEnvironment
+	case errors.Is(err, database.ErrCleanupUnbound):
+		return reasonDatabaseUnbound
+	case errors.Is(err, format.ErrDatabaseCleanupConfig):
+		return reasonConfigChanged
+	}
+	return reasonDatabasePlan
+}
+
+// printReleaseReason writes the one-line refusal reason carried by err, if any.
+func printReleaseReason(w io.Writer, err error) {
+	var refusal *releaseExecutionError
+	if errors.As(err, &refusal) && refusal.Reason != "" {
+		writeReleaseReason(w, refusal.Reason)
+	}
+}
+
+func writeReleaseReason(w io.Writer, reason string) {
+	text, ok := releaseReasonText[reason]
+	if !ok {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "gtl: release refused: %s: %s\n", reason, text)
+}
 
 func (e *releaseExecutor) Start(ctx context.Context, intent registry.ReleaseRequest) (*registry.ReleaseOperation, error) {
 	return e.run(ctx, intent, false)
@@ -122,7 +198,7 @@ func (e *releaseExecutor) run(ctx context.Context, intent registry.ReleaseReques
 				break
 			}
 		}
-		gate := e.Preflight(ctx, cloneReleaseOperation(*op))
+		gate, reason := e.Preflight(ctx, cloneReleaseOperation(*op))
 		gateCode := ""
 		if gate.State != "completed" || gate.Code != "ok" {
 			gateCode = "preflight_blocked"
@@ -144,7 +220,8 @@ func (e *releaseExecutor) run(ctx context.Context, intent registry.ReleaseReques
 			if _, err := e.Registry.RecordReleasePhase(token, gate); err != nil {
 				return e.latest(intent.OperationID, "receipt_unavailable")
 			}
-			return e.latest(intent.OperationID, gateCode)
+			latest, _ := e.latest(intent.OperationID, gateCode)
+			return latest, &releaseExecutionError{Code: gateCode, Reason: reason}
 		}
 		started, err := e.Registry.GetRelease(intent.OperationID)
 		if err != nil || started == nil {

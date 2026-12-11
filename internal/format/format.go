@@ -333,32 +333,21 @@ func DropDatabasesChecked(ctx context.Context, root string, snapshot registry.Cl
 	if len(names) == 0 {
 		return false, nil
 	}
-	pc := config.LoadProjectConfigReadOnlyQuiet(root)
-	if pc.LoadError() != nil || pc.Validate() != nil || !checkedDatabaseConfig(pc) {
-		return false, ErrDatabaseCleanupPlan
+	pc, adapterName, err := checkedCleanupConfig(root, snapshot.DatabaseAdapter)
+	if err != nil {
+		return false, err
 	}
 	if err := recheck(); err != nil {
 		return false, err
-	}
-	adapterName := snapshot.DatabaseAdapter
-	if adapterName == "" {
-		adapterName = "postgresql"
-	}
-	if (adapterName != "postgresql" && adapterName != "sqlite") || pc.DatabaseAdapter() != adapterName {
-		return false, ErrDatabaseCleanupPlan
 	}
 	for _, name := range names {
 		if name == "" || len(name) > 4096 || !utf8.ValidString(name) || strings.ContainsRune(name, 0) || adapterName == "postgresql" && !config.IsValidIdentifier(name) {
 			return false, ErrDatabaseCleanupPlan
 		}
 	}
-	factory := check.NewAdapter
-	if factory == nil {
-		factory = database.ForCheckedCleanup
-	}
-	adapter, err := factory(adapterName, pc.DatabaseConnArgs())
-	if err != nil || adapter == nil {
-		return false, ErrDatabaseCleanupPlan
+	adapter, err := checkedCleanupConnection(pc, adapterName, check.NewAdapter)
+	if err != nil {
+		return false, err
 	}
 	var listed []string
 	haveList := false
@@ -413,6 +402,50 @@ func DropDatabasesChecked(ctx context.Context, root string, snapshot registry.Cl
 		}
 	}
 	return attempted, recheck()
+}
+
+// ValidateDatabaseCleanupBinding is the config and connection part of the
+// validate-only plan, for callers that hold no release operation yet (release
+// inspect). It reads the config and builds the adapter; it starts no process.
+func ValidateDatabaseCleanupBinding(root, snapshotAdapter string) error {
+	pc, adapterName, err := checkedCleanupConfig(root, snapshotAdapter)
+	if err != nil {
+		return err
+	}
+	_, err = checkedCleanupConnection(pc, adapterName, nil)
+	return err
+}
+
+func checkedCleanupConfig(root, snapshotAdapter string) (*config.ProjectConfig, string, error) {
+	pc := config.LoadProjectConfigReadOnlyQuiet(root)
+	if pc.LoadError() != nil || pc.Validate() != nil || !checkedDatabaseConfig(pc) {
+		return nil, "", ErrDatabaseCleanupPlan
+	}
+	adapterName := snapshotAdapter
+	if adapterName == "" {
+		adapterName = "postgresql"
+	}
+	if (adapterName != "postgresql" && adapterName != "sqlite") || pc.DatabaseAdapter() != adapterName {
+		return nil, "", ErrDatabaseCleanupPlan
+	}
+	return pc, adapterName, nil
+}
+
+// checkedCleanupConnection keeps the database package's refusal (unbound, or
+// redirectable by PG* variables) inside ErrDatabaseCleanupPlan so callers can
+// name it without a new error class.
+func checkedCleanupConnection(pc *config.ProjectConfig, adapterName string, factory func(string, []string) (database.Adapter, error)) (database.Adapter, error) {
+	if factory == nil {
+		factory = database.ForCheckedRelease
+	}
+	adapter, err := factory(adapterName, pc.DatabaseConnArgs())
+	if errors.Is(err, database.ErrCleanupUnbound) || errors.Is(err, database.ErrCleanupAmbient) {
+		return nil, fmt.Errorf("%w: %w", ErrDatabaseCleanupPlan, err)
+	}
+	if err != nil || adapter == nil {
+		return nil, ErrDatabaseCleanupPlan
+	}
+	return adapter, nil
 }
 
 func checkedSQLiteTarget(root, name string) error {

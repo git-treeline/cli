@@ -18,14 +18,23 @@ import (
 
 func executeReleaseInspect(t *testing.T, path string, args ...string) (registry.ReleaseRequest, []byte, error) {
 	t.Helper()
-	var output bytes.Buffer
+	intent, output, stderr, err := executeReleaseInspectStderr(t, path, args...)
+	if stderr != "" {
+		t.Fatalf("inspection wrote diagnostics: %q", stderr)
+	}
+	return intent, output, err
+}
+
+func executeReleaseInspectStderr(t *testing.T, path string, args ...string) (registry.ReleaseRequest, []byte, string, error) {
+	t.Helper()
+	var output, stderr bytes.Buffer
 	root := &cobra.Command{Use: "fixture", SilenceErrors: true, SilenceUsage: true,
 		PersistentPreRunE:  func(*cobra.Command, []string) error { t.Fatal("inspect ran root configuration hooks"); return nil },
 		PersistentPostRunE: func(*cobra.Command, []string) error { t.Fatal("inspect ran root update hooks"); return nil },
 	}
 	root.AddCommand(newReleaseInspectCommand(path))
 	root.SetOut(&output)
-	root.SetErr(&output)
+	root.SetErr(&stderr)
 	root.SetArgs(append([]string{"inspect"}, args...))
 	err := root.Execute()
 	var intent registry.ReleaseRequest
@@ -34,9 +43,9 @@ func executeReleaseInspect(t *testing.T, path string, args ...string) (registry.
 			t.Fatalf("invalid inspect JSON: %s: %v", output.String(), decodeErr)
 		}
 	} else if output.Len() != 0 {
-		t.Fatalf("refused inspection wrote diagnostics/request: %q", output.String())
+		t.Fatalf("refused inspection wrote a request: %q", output.String())
 	}
-	return intent, output.Bytes(), err
+	return intent, output.Bytes(), stderr.String(), err
 }
 
 func TestReleaseInspectCapturesDeterministicSecretFreeIntentWithoutWrites(t *testing.T) {
