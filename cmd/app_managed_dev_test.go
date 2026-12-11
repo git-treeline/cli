@@ -343,11 +343,22 @@ func TestAppManagedDevStatusKeepsBranchesAndReleaseValidation(t *testing.T) {
 		t.Fatalf("status: %v %s", err, stderr)
 	}
 	assertIntrospectionUnchanged(t, before, snapshotIntrospection(t, f.base))
-	writeIntrospectionFile(t, filepath.Join(f.state, "registry.json"), fmt.Sprintf(`{"version":2,"allocations":[{"worktree":%q,"allocation_generation":"opaque"}]}`, f.work))
+	writeIntrospectionFile(t, filepath.Join(f.state, "registry.json"), fmt.Sprintf(`{"version":3,"allocations":[{"worktree":%q,"allocation_generation":"opaque"}]}`, f.work))
 	before = snapshotIntrospection(t, f.base)
 	_, stderr, err = runAppDev(t, f, f.state, "status", "--json")
-	if err == nil || !strings.Contains(stderr, "enrollment identities require schema 3") {
-		t.Fatalf("mixed registry accepted: %v %s", err, stderr)
+	if err == nil || !strings.Contains(stderr, "invalid enrollment generation") {
+		t.Fatalf("invalid enrollment accepted: %v %s", err, stderr)
+	}
+	assertIntrospectionUnchanged(t, before, snapshotIntrospection(t, f.base))
+	// A schema that predates enrollment reads its rows as legacy allocations.
+	writeIntrospectionFile(t, filepath.Join(f.state, "registry.json"), fmt.Sprintf(`{"version":2,"allocations":[{"worktree":%q,"allocation_generation":"opaque","runtime_binding":{"kind":"never_started"}}]}`, f.work))
+	before = snapshotIntrospection(t, f.base)
+	out, stderr, err := runAppDev(t, f, f.state, "status", "--json")
+	if err != nil {
+		t.Fatalf("early enrollment fields refused: %v %s", err, stderr)
+	}
+	if strings.Contains(out, "allocation_generation") || strings.Contains(out, "runtime_binding") || !strings.Contains(out, f.work) {
+		t.Fatalf("early enrollment fields surfaced: %s", out)
 	}
 	assertIntrospectionUnchanged(t, before, snapshotIntrospection(t, f.base))
 }
