@@ -305,7 +305,12 @@ Tracked allocations retain an operation ID when release cannot finish. Use the
 reported `gtl release status <operation-id>` to inspect its JSON outcome, and
 `gtl release resume <operation-id>` to continue that same request. Resume skips
 completed phases; it refuses to repeat a hook or cleanup whose outcome is unknown.
-Changed target identities or bound configuration also block execution.
+Changed target identities or bound configuration also block execution; the
+refusal is printed to stderr as `gtl: release refused: <reason>: <text>`.
+Database cleanup uses `database.host`, `database.port` and `database.user` when
+set; on macOS with Postgres.app, Homebrew or EDB clients, unset ones default to
+what setup used (the `/tmp` socket, port 5432, the current user). Any `PG*`
+variable other than `PGPASSWORD`/`PGPASSFILE` refuses the drop.
 
 The development host contract begins with
 `gtl release inspect PATH --operation-id UUID`, which returns a
