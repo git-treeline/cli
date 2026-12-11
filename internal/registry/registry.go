@@ -276,6 +276,7 @@ func (r *Registry) readReleaseStore() (RegistryData, error) {
 	if _, present := envelope["release_operations"]; present && data.Version < 3 {
 		return RegistryData{}, fmt.Errorf("release operations require schema 3")
 	}
+	discardEarlyEnrollments(&data)
 	if err := validateReleaseStore(data); err != nil {
 		return RegistryData{}, err
 	}
@@ -1013,6 +1014,7 @@ func (r *Registry) load() (RegistryData, error) {
 			return RegistryData{}, err
 		}
 	}
+	discardEarlyEnrollments(&data)
 	migrate(&data)
 	return data, nil
 }

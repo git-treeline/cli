@@ -358,16 +358,10 @@ func TestFreshAllocationTxFailureNeverEnrollsOrMigrates(t *testing.T) {
 }
 
 func TestFreshAllocationTxMalformedLegacyNeverComputesOrWrites(t *testing.T) {
-	for _, variant := range []string{"schema2 runtime binding", "schema2 release history", "schema3 generation", "duplicate target"} {
+	for _, variant := range []string{"schema2 release history", "schema3 generation", "duplicate target"} {
 		t.Run(variant, func(t *testing.T) {
 			reg, data := legacyFreshEnrollmentFixture(t, 3)
 			switch variant {
-			case "schema2 runtime binding":
-				data.Version, data.ReleaseOperations = 2, nil
-				for _, allocation := range data.Allocations {
-					delete(allocation, "allocation_generation")
-				}
-				data.Allocations[0]["runtime_binding"] = RuntimeBinding{Kind: "never_started"}
 			case "schema2 release history":
 				data.Version = 2
 				for _, allocation := range data.Allocations {
@@ -431,5 +425,195 @@ func TestCaptureReleaseTargetUsesGitIdentityAndIgnoresRedirection(t *testing.T) 
 	}
 	if _, err := CaptureReleaseTarget(filepath.Join(linked, "missing")); err == nil {
 		t.Fatal("missing target accepted")
+	}
+}
+
+const (
+	earlyAlphaGeneration      = "3f0c9a52-6d1e-4b8a-9f27-1c5e8d4a7b30"
+	earlyBetaGeneration       = "8a41d7e6-2b95-4c03-a6f8-5e9d1b2c7f44"
+	earlySupervisorGeneration = "c2e7b5a9-4f18-4d6c-8b3e-9a0f6d2e1c57"
+)
+
+// earlyBindingRegistry writes a schema-2 store whose allocations carry
+// enrollment fields no gtl writes below schema 3.
+func earlyBindingRegistry(t *testing.T) (*Registry, []string, []byte) {
+	t.Helper()
+	alpha, _ := lifecycleFixture(t)
+	beta, _ := lifecycleFixture(t)
+	reg := New(filepath.Join(t.TempDir(), "registry.json"))
+	raw := []byte(fmt.Sprintf(`{"version":2,"allocations":[`+
+		`{"allocation_generation":%q,"runtime_binding":{"kind":"never_started"},"worktree":%q,"worktree_name":"alpha","project":"fixture","branch":"alpha","port":3010,"ports":[3010,3011],"port_1":3011,"database":"fixture_alpha","databases":["fixture_alpha"],"database_adapter":"postgresql","database_extra":{},"redis_db":1,"redis_prefix":"fixture:alpha:","allocated_at":"2026-12-08T00:00:00Z"},`+
+		`{"allocation_generation":%q,"runtime_binding":{"kind":"supervisor","generation":%q},"worktree":%q,"worktree_name":"beta","project":"fixture","branch":"beta","port":3020,"ports":[3020,3021],"port_1":3021,"database":"fixture_beta","databases":["fixture_beta","fixture_beta_cache"],"database_adapter":"postgresql","database_extra":{"cache":"fixture_beta_cache"},"redis_db":2,"redis_prefix":"fixture:beta:","allocated_at":"2026-12-08T00:00:00Z"}`+
+		`]}`, earlyAlphaGeneration, alpha, earlyBetaGeneration, earlySupervisorGeneration, beta))
+	if err := os.WriteFile(reg.Path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return reg, []string{alpha, beta}, raw
+}
+
+func assertLegacyAllocation(t *testing.T, a Allocation, ports []int, databases []string) {
+	t.Helper()
+	for _, key := range []string{"allocation_generation", "runtime_binding"} {
+		if _, present := a[key]; present {
+			t.Fatalf("early %s surfaced: %v", key, a)
+		}
+	}
+	if binding, err := AllocationRuntimeBinding(a); err != nil || binding.Kind != "unknown" {
+		t.Fatalf("early binding trusted: %+v: %v", binding, err)
+	}
+	if !slices.Equal(ExtractPorts(a), ports) || !slices.Equal(ExtractDatabases(a), databases) {
+		t.Fatalf("resources changed: %v", a)
+	}
+}
+
+func TestEarlyRuntimeBindingsReadAsLegacyAllocations(t *testing.T) {
+	reg, worktrees, raw := earlyBindingRegistry(t)
+	ports := [][]int{{3010, 3011}, {3020, 3021}}
+	databases := [][]string{{"fixture_alpha"}, {"fixture_beta", "fixture_beta_cache"}}
+	snapshot, err := reg.SnapshotStrict()
+	if err != nil || len(snapshot.Allocations) != 2 {
+		t.Fatalf("strict read refused: %+v: %v", snapshot, err)
+	}
+	preflight, err := reg.ReleasePreflight()
+	if err != nil || len(preflight) != 2 {
+		t.Fatalf("release preflight refused: %v", err)
+	}
+	for i, wt := range worktrees {
+		found, err := reg.FindForRelease(wt)
+		if err != nil || found == nil {
+			t.Fatalf("release lookup refused: %v", err)
+		}
+		for _, a := range []Allocation{snapshot.Allocations[i], preflight[i], found, reg.Find(wt)} {
+			assertLegacyAllocation(t, a, ports[i], databases[i])
+		}
+	}
+	after, _ := os.ReadFile(reg.Path)
+	if !bytes.Equal(raw, after) {
+		t.Fatal("read rewrote the registry")
+	}
+}
+
+func TestEarlyRuntimeBindingsMigrateOnNextWrite(t *testing.T) {
+	reg, _, raw := earlyBindingRegistry(t)
+	var original RegistryData
+	if err := json.Unmarshal(raw, &original); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.UpdateField(GetString(original.Allocations[0], "worktree"), "branch", "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := reg.readReleaseStore()
+	if err != nil || data.Version != 3 || len(data.Allocations) != 2 {
+		t.Fatalf("ordinary write did not migrate: %+v: %v", data, err)
+	}
+	for i, a := range data.Allocations {
+		old := original.Allocations[i]
+		generation := GetString(a, "allocation_generation")
+		if !canonicalUUID(generation) || generation == GetString(old, "allocation_generation") {
+			t.Fatalf("early generation adopted: %v", a)
+		}
+		if _, present := a["runtime_binding"]; present {
+			t.Fatalf("early binding persisted: %v", a)
+		}
+		delete(old, "allocation_generation")
+		delete(old, "runtime_binding")
+		delete(a, "allocation_generation")
+		if i == 0 {
+			old["branch"] = "renamed"
+		}
+		if !sameJSON(old, a) {
+			t.Fatalf("allocation changed: before=%v after=%v", old, a)
+		}
+	}
+
+	root, dir := lifecycleFixture(t)
+	target, err := CaptureReleaseTarget(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locks := acquireForTest(t, dir, root)
+	if _, err := reg.EnrollFreshAllocationTx(locks, target, func(used UsedResources) (Allocation, error) {
+		for _, port := range []int{3010, 3011, 3020, 3021} {
+			if !slices.Contains(used.Ports, port) {
+				t.Fatalf("legacy port %d lost: %v", port, used.Ports)
+			}
+		}
+		return Allocation{"port": 3030}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	data, err = reg.readReleaseStore()
+	if err != nil || data.Version != currentVersion || len(data.Allocations) != 3 {
+		t.Fatalf("enrollment did not reach current schema: %+v: %v", data, err)
+	}
+	for _, a := range data.Allocations[:2] {
+		if binding, err := AllocationRuntimeBinding(a); err != nil || binding.Kind != "unknown" {
+			t.Fatalf("legacy runtime adopted: %v: %v", a, err)
+		}
+	}
+}
+
+// An early never_started claim must not let release skip the supervisor stop:
+// release can only bind to the migrated unknown ownership, which it refuses.
+func TestEarlyNeverStartedBindingCannotSkipSupervisorStop(t *testing.T) {
+	reg, worktrees, _ := earlyBindingRegistry(t)
+	target, err := CaptureReleaseTarget(worktrees[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	never := RuntimeBinding{Kind: "never_started"}
+	request := ReleaseRequest{OperationID: uuid.NewString(), Target: target, Allocation: AllocationRef{Kind: "allocated", Generation: earlyAlphaGeneration}, HooksDigest: strings.Repeat("0", 64), RuntimeBinding: &never}
+	before, _ := os.ReadFile(reg.Path)
+	if _, _, err := reg.PrepareRelease(request); err == nil {
+		t.Fatal("release bound to an early schema-2 claim")
+	}
+	if after, _ := os.ReadFile(reg.Path); !bytes.Equal(before, after) {
+		t.Fatal("refused release rewrote the registry")
+	}
+	found, err := reg.FindForRelease(worktrees[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrolled, err := reg.EnrollAllocation(target, found)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binding, err := AllocationRuntimeBinding(enrolled); err != nil || binding.Kind != "unknown" {
+		t.Fatalf("migrated ownership is not unknown: %v: %v", enrolled, err)
+	}
+	for _, generation := range []string{earlyAlphaGeneration, GetString(enrolled, "allocation_generation")} {
+		for _, binding := range []RuntimeBinding{never, {Kind: "unknown"}} {
+			request.OperationID, request.Allocation.Generation, request.RuntimeBinding = uuid.NewString(), generation, &binding
+			if _, _, err := reg.PrepareRelease(request); err == nil {
+				t.Fatalf("release prepared for %s with %s", generation, binding.Kind)
+			}
+		}
+	}
+}
+
+func TestEarlyRuntimeBindingsKeepCorruptStoresRejected(t *testing.T) {
+	root, _ := lifecycleFixture(t)
+	for name, body := range map[string]string{
+		"schema2 release history":  `{"version":2,"allocations":[],"release_operations":[]}`,
+		"schema2 duplicate target": fmt.Sprintf(`{"version":2,"allocations":[{"worktree":%q,"runtime_binding":{"kind":"never_started"}},{"worktree":%q}]}`, root, root),
+		"schema3 runtime binding":  fmt.Sprintf(`{"version":3,"allocations":[{"worktree":%q,"allocation_generation":%q,"runtime_binding":{"kind":"never_started"}}]}`, root, earlyAlphaGeneration),
+		"schema4 missing binding":  fmt.Sprintf(`{"version":4,"allocations":[{"worktree":%q,"allocation_generation":%q}]}`, root, earlyAlphaGeneration),
+		"schema4 invalid binding":  fmt.Sprintf(`{"version":4,"allocations":[{"worktree":%q,"allocation_generation":%q,"runtime_binding":{"kind":"adopted"}}]}`, root, earlyAlphaGeneration),
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg := New(filepath.Join(t.TempDir(), "registry.json"))
+			if err := os.WriteFile(reg.Path, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := reg.SnapshotStrict(); err == nil {
+				t.Fatal("corrupt store read")
+			}
+			if err := reg.UpdateField(root, "branch", "renamed"); err == nil {
+				t.Fatal("corrupt store written")
+			}
+			if after, _ := os.ReadFile(reg.Path); string(after) != body {
+				t.Fatal("corrupt store rewritten")
+			}
+		})
 	}
 }

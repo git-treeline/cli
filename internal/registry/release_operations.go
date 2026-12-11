@@ -400,6 +400,22 @@ func preserveGenerations(before RegistryData, after *RegistryData) {
 		}
 	}
 }
+
+// discardEarlyEnrollments drops enrollment fields from a registry whose schema
+// predates them. No gtl writes them below schema 3, so their writer and content
+// are unknown: a never_started binding would let release skip the supervisor
+// stop. Reading them as absent treats the rows as ordinary legacy allocations,
+// whose runtime ownership is unknown, and the next write mints fresh identities.
+func discardEarlyEnrollments(d *RegistryData) {
+	if d.Version >= 3 {
+		return
+	}
+	for _, a := range d.Allocations {
+		delete(a, "allocation_generation")
+		delete(a, "runtime_binding")
+	}
+}
+
 func upgradeEnrollments(d *RegistryData) {
 	for _, a := range d.Allocations {
 		if GetString(a, "allocation_generation") == "" {
