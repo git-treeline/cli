@@ -316,3 +316,32 @@ func TestReleaseResumeRefusesTargetThatIsNotAbsent(t *testing.T) {
 		})
 	}
 }
+
+func TestPruneLeavesAllocationHeldByRelease(t *testing.T) {
+	f := newReleaseAbsentFixture(t, releaseDefaultDatabaseConfig, true)
+	if err := os.RemoveAll(f.linked); err != nil {
+		t.Fatal(err)
+	}
+	reg := f.executor.Registry
+	gone := filepath.Join(filepath.Dir(f.linked), "never-created")
+	if err := reg.Allocate(registry.Allocation{"worktree": gone, "project": "other"}); err != nil {
+		t.Fatal(err)
+	}
+	candidates := prunableAllocations(reg)
+	if len(candidates) != 1 || registry.GetString(candidates[0], "worktree") != gone {
+		t.Fatalf("preview %+v", candidates)
+	}
+	if id := reg.ReleaseHolding(registry.Allocation{"worktree": f.linked}); id != f.intent.OperationID {
+		t.Fatalf("holder %q", id)
+	}
+	count, err := reg.Prune()
+	if err != nil || count != 1 {
+		t.Fatalf("prune %d %v", count, err)
+	}
+	requireReleaseHeld(t, f)
+	f.driver.databases.NewAdapter = func(string, []string) (database.Adapter, error) { return &releaseDatabaseFake{}, nil }
+	if status, _, _, err := f.resume(t); err != nil || status.Outcome != "completed" {
+		t.Fatalf("resume after prune %+v %v", status, err)
+	}
+	requireReleaseRetired(t, f)
+}

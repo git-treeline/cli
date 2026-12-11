@@ -43,6 +43,7 @@ var pruneCmd = &cobra.Command{
 		reg := registry.New("")
 
 		candidates := prunableAllocations(reg)
+		reportReleaseHeld(reg)
 		if len(candidates) == 0 && !pruneStale {
 			fmt.Println("Nothing to prune.")
 			return nil
@@ -104,6 +105,7 @@ var pruneCmd = &cobra.Command{
 
 // prunableAllocations returns the registered allocations whose worktree
 // directory no longer exists on disk — the set that a default 'prune' removes.
+// An allocation reserved by an unfinished release is left to that release.
 // It is used to preview the destructive operation before confirming; for
 // '--stale' the actual pruned set may also include git worktrees no longer
 // registered with their parent repo.
@@ -114,11 +116,31 @@ func prunableAllocations(reg *registry.Registry) []registry.Allocation {
 		if wt == "" {
 			continue
 		}
-		if _, err := os.Stat(wt); registry.PathIsGone(err) {
+		if _, err := os.Stat(wt); registry.PathIsGone(err) && reg.ReleaseHolding(a) == "" {
 			out = append(out, a)
 		}
 	}
 	return out
+}
+
+// reportReleaseHeld names the release operations that hold an allocation whose
+// worktree no longer exists. Prune skips those allocations: the operation
+// retains the request's database and removal policy, so it finishes them.
+func reportReleaseHeld(reg *registry.Registry) {
+	seen := map[string]bool{}
+	for _, a := range reg.Allocations() {
+		wt := registry.GetString(a, "worktree")
+		if wt == "" {
+			continue
+		}
+		if _, err := os.Stat(wt); !registry.PathIsGone(err) {
+			continue
+		}
+		if id := reg.ReleaseHolding(a); id != "" && !seen[id] {
+			seen[id] = true
+			fmt.Printf("Skipping an allocation held by unfinished release %s; finish it with: gtl release resume %s\n", id, id)
+		}
+	}
 }
 
 func runPruneMerged() error {

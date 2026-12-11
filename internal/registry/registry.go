@@ -829,7 +829,7 @@ func (r *Registry) Prune() (int, error) {
 		filtered := make([]Allocation, 0, len(data.Allocations))
 		for _, a := range data.Allocations {
 			wt := GetString(a, "worktree")
-			if _, err := os.Stat(wt); PathIsGone(err) {
+			if _, err := os.Stat(wt); PathIsGone(err) && releaseHolding(*data, a) == "" {
 				count++
 			} else {
 				filtered = append(filtered, a)
@@ -863,7 +863,7 @@ func (r *Registry) PruneStale() (int, error) {
 	err := r.withLock(func(data *RegistryData) {
 		filtered := make([]Allocation, 0, len(data.Allocations))
 		for _, a := range data.Allocations {
-			if isStaleEntry(a) {
+			if isStaleEntry(a) && releaseHolding(*data, a) == "" {
 				count++
 				continue
 			}

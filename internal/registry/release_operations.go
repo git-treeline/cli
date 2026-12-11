@@ -371,6 +371,27 @@ func reservationFor(d *RegistryData, p string) error {
 	return nil
 }
 
+// releaseHolding names the unfinished release operation that reserves a, or "".
+// Prune leaves such an allocation to that operation, which owns its cleanup.
+func releaseHolding(d RegistryData, a Allocation) string {
+	for _, o := range d.ReleaseOperations {
+		if o.Outcome() != "completed" && (filepath.Clean(GetString(a, "worktree")) == o.Target.Path || o.Allocation.Kind == "allocated" && GetString(a, "allocation_generation") == o.Allocation.Generation) {
+			return o.OperationID
+		}
+	}
+	return ""
+}
+
+// ReleaseHolding is releaseHolding against the stored registry. A registry
+// that cannot be read holds nothing here; its writers refuse on their own.
+func (r *Registry) ReleaseHolding(a Allocation) string {
+	d, err := r.readReleaseStore()
+	if err != nil {
+		return ""
+	}
+	return releaseHolding(d, a)
+}
+
 func protectReservations(before, after RegistryData) error {
 	for _, o := range before.ReleaseOperations {
 		if o.Outcome() == "completed" {
