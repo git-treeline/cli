@@ -42,8 +42,8 @@ func TestReleaseWorktreePhaseStrictRemoval(t *testing.T) {
 		Acquire: func(context.Context, []string) (*registry.LifecycleLocks, error) {
 			return &registry.LifecycleLocks{}, nil
 		},
-		Preflight: func(context.Context, registry.ReleaseOperation) registry.PhaseResult {
-			return registry.PhaseResult{State: "completed", Code: "ok"}
+		Preflight: func(context.Context, registry.ReleaseOperation) (registry.PhaseResult, string) {
+			return registry.PhaseResult{State: "completed", Code: "ok"}, ""
 		},
 		RunPhase: func(ctx context.Context, current registry.ReleaseOperation, phase registry.ReleasePhase) registry.PhaseResult {
 			if phase == registry.PhaseWorktree {

@@ -39,8 +39,8 @@ func releaseExecutorFixture(t *testing.T) (*releaseExecutor, registry.ReleaseReq
 			}
 			return &registry.LifecycleLocks{}, nil
 		},
-		Preflight: func(context.Context, registry.ReleaseOperation) registry.PhaseResult {
-			return registry.PhaseResult{State: "completed", Code: "ok"}
+		Preflight: func(context.Context, registry.ReleaseOperation) (registry.PhaseResult, string) {
+			return registry.PhaseResult{State: "completed", Code: "ok"}, ""
 		},
 		RunPhase: func(context.Context, registry.ReleaseOperation, registry.ReleasePhase) registry.PhaseResult {
 			return registry.PhaseResult{State: "completed", Code: "ok"}
@@ -98,9 +98,9 @@ func TestReleaseExecutorOrderingAndLostReply(t *testing.T) {
 		t.Fatalf("allocation not retired atomically: %v", err)
 	}
 	e.Registry = registry.New(e.Registry.Path)
-	e.Preflight = func(context.Context, registry.ReleaseOperation) registry.PhaseResult {
+	e.Preflight = func(context.Context, registry.ReleaseOperation) (registry.PhaseResult, string) {
 		t.Fatal("completed receipt re-preflighted")
-		return registry.PhaseResult{}
+		return registry.PhaseResult{}, ""
 	}
 	for _, resume := range []bool{false, true} {
 		var recovered *registry.ReleaseOperation
@@ -122,16 +122,16 @@ func TestReleaseExecutorPreflightBlocksBeforeAnyEffects(t *testing.T) {
 	for _, reason := range []string{"post-hook recovery", "runtime quiescence", "unknown prerequisite", "invalid result"} {
 		t.Run(reason, func(t *testing.T) {
 			e, intent := releaseExecutorFixture(t)
-			e.Preflight = func(context.Context, registry.ReleaseOperation) registry.PhaseResult {
+			e.Preflight = func(context.Context, registry.ReleaseOperation) (registry.PhaseResult, string) {
 				switch reason {
 				case "post-hook recovery":
-					return registry.PhaseResult{State: "blocked", Code: "config_changed"}
+					return registry.PhaseResult{State: "blocked", Code: "config_changed"}, ""
 				case "runtime quiescence":
-					return registry.PhaseResult{State: "blocked", Code: "failed"}
+					return registry.PhaseResult{State: "blocked", Code: "failed"}, ""
 				case "unknown prerequisite":
-					return registry.PhaseResult{State: "uncertain", Code: "unknown"}
+					return registry.PhaseResult{State: "uncertain", Code: "unknown"}, ""
 				default:
-					return registry.PhaseResult{}
+					return registry.PhaseResult{}, ""
 				}
 			}
 			e.RunPhase = func(context.Context, registry.ReleaseOperation, registry.ReleasePhase) registry.PhaseResult {
@@ -201,9 +201,9 @@ func TestReleaseExecutorResumeBlockedAndNeverReplayUnknown(t *testing.T) {
 				return registry.PhaseResult{State: "completed", Code: "ok"}
 			}
 			if outcome != "blocked" {
-				e.Preflight = func(context.Context, registry.ReleaseOperation) registry.PhaseResult {
+				e.Preflight = func(context.Context, registry.ReleaseOperation) (registry.PhaseResult, string) {
 					t.Fatal("unknown operation re-preflighted")
-					return registry.PhaseResult{}
+					return registry.PhaseResult{}, ""
 				}
 			}
 			op, err := e.Resume(context.Background(), intent)
@@ -372,8 +372,8 @@ func TestReleaseExecutorUnallocatedGitOnly(t *testing.T) {
 		Acquire: func(context.Context, []string) (*registry.LifecycleLocks, error) {
 			return &registry.LifecycleLocks{}, nil
 		},
-		Preflight: func(context.Context, registry.ReleaseOperation) registry.PhaseResult {
-			return registry.PhaseResult{State: "completed", Code: "ok"}
+		Preflight: func(context.Context, registry.ReleaseOperation) (registry.PhaseResult, string) {
+			return registry.PhaseResult{State: "completed", Code: "ok"}, ""
 		},
 		RunPhase: func(_ context.Context, _ registry.ReleaseOperation, phase registry.ReleasePhase) registry.PhaseResult {
 			calls++
