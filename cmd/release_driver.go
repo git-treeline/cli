@@ -234,14 +234,26 @@ func (d *releaseDriver) preflight(ctx context.Context, op registry.ReleaseOperat
 	if d.registry == nil {
 		return blocked, reasonUnconfigured
 	}
+	absent, configRoot := false, ""
 	if registry.VerifyReleaseTarget(op.Target) != nil {
-		return blocked, reasonTargetChanged
+		var ok bool
+		if configRoot, ok = absentReleaseTarget(op); !ok {
+			return blocked, reasonTargetChanged
+		}
+		absent = true
 	}
 	current, err := d.registry.GetRelease(op.OperationID)
 	if err != nil || current == nil || !reflect.DeepEqual(*current, op) {
 		return blocked, reasonOperationChanged
 	}
-	if remainingReleasePhase(op, registry.PhaseWorktree) {
+	notice := ""
+	if absent {
+		notice = reasonTargetAbsent
+		if op.HooksDigest != (releaseHookPlan{}).digest() {
+			notice = reasonTargetAbsentHooks
+		}
+	}
+	if remainingReleasePhase(op, registry.PhaseWorktree) && !absent {
 		if d.validateRemoval == nil {
 			return blocked, reasonUnconfigured
 		}
@@ -250,12 +262,12 @@ func (d *releaseDriver) preflight(ctx context.Context, op registry.ReleaseOperat
 		}
 	}
 	if op.Allocation.Kind == "unallocated" {
-		return registry.PhaseResult{State: "completed", Code: "ok"}, ""
+		return registry.PhaseResult{State: "completed", Code: "ok"}, notice
 	}
 	if op.Snapshot == nil || op.RuntimeBinding == nil {
 		return blocked, reasonAllocationChanged
 	}
-	if remainingReleasePhase(op, registry.PhasePreHook) || remainingReleasePhase(op, registry.PhasePostHook) {
+	if !absent && (remainingReleasePhase(op, registry.PhasePreHook) || remainingReleasePhase(op, registry.PhasePostHook)) {
 		plan, err := loadReleaseHookPlan(op.Target.Path)
 		if err != nil || plan.digest() != op.HooksDigest {
 			return registry.PhaseResult{State: "blocked", Code: "config_changed"}, reasonHooksChanged
@@ -279,14 +291,26 @@ func (d *releaseDriver) preflight(ctx context.Context, op registry.ReleaseOperat
 		if err != nil {
 			return blocked, reasonAllocationChanged
 		}
-		_, err = format.DropDatabasesChecked(ctx, op.Target.Path, *op.Snapshot, keep, format.DatabaseCleanupCheck{ConfigRevision: op.DatabaseConfigRevision, ValidateOnly: true, NewAdapter: d.databases.NewAdapter, BeforeDrop: func() error {
-			if registry.VerifyReleaseTarget(op.Target) != nil {
+		root := op.Target.Path
+		if absent {
+			if op.Snapshot.DatabaseAdapter == "sqlite" {
+				return blocked, reasonTargetAbsentSQLite
+			}
+			if root = configRoot; root == "" {
+				return registry.PhaseResult{State: "blocked", Code: "config_changed"}, reasonTargetAbsentConfig
+			}
+		}
+		_, err = format.DropDatabasesChecked(ctx, root, *op.Snapshot, keep, format.DatabaseCleanupCheck{ConfigRevision: op.DatabaseConfigRevision, ValidateOnly: true, NewAdapter: d.databases.NewAdapter, BeforeDrop: func() error {
+			if !releaseTargetUnchanged(op, absent) {
 				return errors.New("target changed")
 			}
 			return validateManagedDevRelease(op)
 		}})
 		if err != nil {
 			if errors.Is(err, format.ErrDatabaseCleanupConfig) {
+				if absent {
+					return registry.PhaseResult{State: "blocked", Code: "config_changed"}, reasonTargetAbsentConfig
+				}
 				return registry.PhaseResult{State: "blocked", Code: "config_changed"}, reasonConfigChanged
 			}
 			return blocked, databaseCleanupReason(err)
@@ -330,12 +354,47 @@ func (d *releaseDriver) preflight(ctx context.Context, op registry.ReleaseOperat
 			}
 		}
 	}
-	return registry.PhaseResult{State: "completed", Code: "ok"}, ""
+	return registry.PhaseResult{State: "completed", Code: "ok"}, notice
+}
+
+// absentReleaseTarget reports whether a retained target no longer exists at
+// all, rather than having been replaced (registry.VerifyAbsentReleaseTarget).
+// It returns the primary worktree, whose config may stand in for the target's
+// only when its bytes match the retained database revision.
+func absentReleaseTarget(op registry.ReleaseOperation) (string, bool) {
+	primary, err := registry.VerifyAbsentReleaseTarget(op.Target)
+	return primary, err == nil
+}
+
+// releaseTargetUnchanged rechecks the target as the preflight found it: still
+// the captured directory, or, for an absent target, still absent.
+func releaseTargetUnchanged(op registry.ReleaseOperation, absent bool) bool {
+	if absent {
+		_, ok := absentReleaseTarget(op)
+		return ok
+	}
+	return registry.VerifyReleaseTarget(op.Target) == nil
+}
+
+// releaseTargetPresentOrAbsent admits the captured directory or no directory
+// at all. The supervisor stop is bound to the exact runtime generation, whose
+// process can outlive its directory; a replaced directory still refuses.
+func releaseTargetPresentOrAbsent(op registry.ReleaseOperation) bool {
+	if registry.VerifyReleaseTarget(op.Target) == nil {
+		return true
+	}
+	_, ok := absentReleaseTarget(op)
+	return ok
 }
 
 func (d *releaseDriver) run(ctx context.Context, op registry.ReleaseOperation, phase registry.ReleasePhase) registry.PhaseResult {
 	if err := validateManagedDevRelease(op); err != nil {
 		return registry.PhaseResult{State: "blocked", Code: "failed"}
+	}
+	if registry.VerifyReleaseTarget(op.Target) != nil {
+		if configRoot, ok := absentReleaseTarget(op); ok {
+			return d.runAbsent(ctx, op, phase, configRoot)
+		}
 	}
 	switch phase {
 	case registry.PhasePreHook, registry.PhasePostHook:
@@ -353,6 +412,34 @@ func (d *releaseDriver) run(ctx context.Context, op registry.ReleaseOperation, p
 		if d.remove != nil {
 			return d.remove(ctx, op)
 		}
+	}
+	return registry.PhaseResult{State: "blocked", Code: "failed"}
+}
+
+// runAbsent runs a phase for a target that no longer exists. Hooks cannot run
+// without their directory and removal has nothing left to remove: both are
+// recorded completed/ok, the only values the receipt contract has, and the
+// preflight notice says so. The supervisor stop, database drop, retirement and
+// hosts update do not need the directory and run as requested.
+func (d *releaseDriver) runAbsent(ctx context.Context, op registry.ReleaseOperation, phase registry.ReleasePhase, configRoot string) registry.PhaseResult {
+	switch phase {
+	case registry.PhasePreHook, registry.PhasePostHook, registry.PhaseWorktree:
+		if ctx.Err() != nil {
+			return registry.PhaseResult{State: "blocked", Code: "failed"}
+		}
+		return registry.PhaseResult{State: "completed", Code: "ok"}
+	case registry.PhaseSupervisor:
+		return d.runtimeFor(op).Run(ctx, op)
+	case registry.PhaseDatabases:
+		if op.Snapshot == nil || op.Snapshot.DatabaseAdapter == "sqlite" || configRoot == "" {
+			return registry.PhaseResult{State: "blocked", Code: "failed"}
+		}
+		return d.databases.runAt(ctx, op, configRoot, true)
+	case registry.PhaseHosts:
+		if d.skipHosts {
+			return registry.PhaseResult{State: "completed", Code: "ok"}
+		}
+		return d.hosts.Run(ctx, op)
 	}
 	return registry.PhaseResult{State: "blocked", Code: "failed"}
 }

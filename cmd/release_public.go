@@ -79,6 +79,7 @@ func newPublicReleaseCommand(registryPath string, factory releaseExecutorFactory
 			if executor == nil || executor.Registry == nil || executor.Registry.Path != reg.Path {
 				return writePublicReleaseStatus(cmd, response, "executor_unconfigured")
 			}
+			executor.Notice = cmd.ErrOrStderr()
 			if resume {
 				_, err = executor.Resume(cmd.Context(), intent)
 			} else {

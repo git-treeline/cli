@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"os/exec"
@@ -368,6 +370,7 @@ func reservationFor(d *RegistryData, p string) error {
 	}
 	return nil
 }
+
 func protectReservations(before, after RegistryData) error {
 	for _, o := range before.ReleaseOperations {
 		if o.Outcome() == "completed" {
@@ -466,6 +469,39 @@ func identityGit(root string, args ...string) ([]byte, error) {
 // state. Effect adapters use it between commands under their execution lock.
 func VerifyReleaseTarget(t TargetIdentity) error {
 	return verifyTarget(t, false)
+}
+
+// VerifyAbsentReleaseTarget accepts a Git worktree target that no longer
+// exists at all, as distinct from one that was replaced: nothing is at its path,
+// not even a symlink; its Git common directory keeps its identity; and Git
+// tracks no live worktree there (the entry is gone or prunable). A path that
+// holds anything, however similar, is refused, as is a target outside Git,
+// which has no surviving identity to anchor the claim. It returns the primary
+// worktree's path, or "" for a bare repository.
+func VerifyAbsentReleaseTarget(t TargetIdentity) (string, error) {
+	if t.Common == nil {
+		return "", fmt.Errorf("target outside Git cannot be proven absent")
+	}
+	if _, err := os.Lstat(t.Path); !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("target is not absent")
+	}
+	if err := verifyTarget(t, true); err != nil {
+		return "", err
+	}
+	return worktree.AbsentWorktreeEntry(t.Common.Path, t.Path)
+}
+
+// verifyRetainedTarget is verifyTarget for a retained operation, which also
+// admits a target proven absent. Callers decide what an absent target
+// permits; a replaced target is refused as before.
+func verifyRetainedTarget(t TargetIdentity, removed bool) error {
+	err := verifyTarget(t, removed)
+	if err != nil && !removed {
+		if _, absent := VerifyAbsentReleaseTarget(t); absent == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 func verifyTarget(t TargetIdentity, removed bool) error {
@@ -718,7 +754,7 @@ func verifyOperation(d RegistryData, o ReleaseOperation) error {
 	if !validRequest(o.ReleaseRequest) {
 		return fmt.Errorf("legacy release requires retained completion bindings")
 	}
-	if err := verifyTarget(o.Target, phaseComplete(o, PhaseWorktree)); err != nil {
+	if err := verifyRetainedTarget(o.Target, phaseComplete(o, PhaseWorktree)); err != nil {
 		return err
 	}
 	a := allocationAt(d, o.Target.Path)
@@ -797,7 +833,7 @@ func (r *Registry) recordPhase(token PhaseToken, result PhaseResult, retire bool
 				return fmt.Errorf("phase result conflict")
 			}
 			removed := phaseComplete(*o, PhaseWorktree) || token.Phase == PhaseWorktree && result.State == "completed"
-			if e := verifyTarget(o.Target, removed); e != nil {
+			if e := verifyRetainedTarget(o.Target, removed); e != nil {
 				return e
 			}
 			if token.Phase == PhaseAllocation && result.State == "completed" {
