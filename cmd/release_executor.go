@@ -26,6 +26,9 @@ type releaseExecutor struct {
 	RunPhase  func(context.Context, registry.ReleaseOperation, registry.ReleasePhase) registry.PhaseResult
 	// RecoverSupervisor only observes a durable exact-generation outcome. It must never send shutdown or replay hooks.
 	RecoverSupervisor func(context.Context, registry.ReleaseOperation) bool
+	// Notice receives the informational line for a passed gate that carries a
+	// notice code, once per run. Nil discards it.
+	Notice io.Writer
 }
 
 // Reason is a releaseReason code for a refused preflight gate. It travels only
@@ -40,39 +43,55 @@ func releaseRefusal(code string) error { return &releaseExecutionError{Code: cod
 // "gtl: release refused: <code>: <text>" and are stable for scripts; the texts
 // are fixed so they never carry a path, host, user or environment value.
 const (
-	reasonDatabaseUnbound   = "database_unbound"
-	reasonPGEnvironment     = "pg_environment"
-	reasonDatabasePlan      = "database_plan"
-	reasonConfigChanged     = "config_changed"
-	reasonHooksChanged      = "hooks_changed"
-	reasonTargetChanged     = "target_changed"
-	reasonRemovalRefused    = "removal_refused"
-	reasonOperationChanged  = "operation_changed"
-	reasonAllocationChanged = "allocation_changed"
-	reasonManagedHosts      = "managed_hosts"
-	reasonHostsPrivilege    = "hosts_privilege"
-	reasonSupervisor        = "supervisor"
-	reasonManagedDev        = "managed_dev"
-	reasonCancelled         = "cancelled"
-	reasonUnconfigured      = "unconfigured"
+	reasonDatabaseUnbound    = "database_unbound"
+	reasonPGEnvironment      = "pg_environment"
+	reasonDatabasePlan       = "database_plan"
+	reasonConfigChanged      = "config_changed"
+	reasonHooksChanged       = "hooks_changed"
+	reasonTargetChanged      = "target_changed"
+	reasonRemovalRefused     = "removal_refused"
+	reasonOperationChanged   = "operation_changed"
+	reasonAllocationChanged  = "allocation_changed"
+	reasonManagedHosts       = "managed_hosts"
+	reasonHostsPrivilege     = "hosts_privilege"
+	reasonSupervisor         = "supervisor"
+	reasonManagedDev         = "managed_dev"
+	reasonCancelled          = "cancelled"
+	reasonUnconfigured       = "unconfigured"
+	reasonTargetAbsentSQLite = "target_absent_sqlite"
+	reasonTargetAbsentConfig = "target_absent_config"
 )
 
+// Notice codes for a gate that passes with a changed plan. They are printed as
+// "gtl: release notice: <code>: <text>" under the same fixed-text rule.
+const (
+	reasonTargetAbsent      = "target_absent"
+	reasonTargetAbsentHooks = "target_absent_hooks_skipped"
+)
+
+var releaseNoticeText = map[string]string{
+	reasonTargetAbsent:      "the worktree directory no longer exists; no release hooks were configured, worktree removal has nothing to remove and is recorded as completed, and the remaining phases run as requested",
+	reasonTargetAbsentHooks: "the worktree directory no longer exists; its configured release hooks cannot run and are recorded as completed without running, so nothing they do (such as a dump before a database drop) has happened; the remaining phases run as requested",
+}
+
 var releaseReasonText = map[string]string{
-	reasonDatabaseUnbound:   "database.host, database.port or database.user is unset and the creation defaults cannot be stated for this PostgreSQL client; set them in .treeline.yml",
-	reasonPGEnvironment:     "a PG* environment variable other than PGPASSWORD or PGPASSFILE is set and could redirect the database connection",
-	reasonDatabasePlan:      "the database cleanup plan could not be prepared",
-	reasonConfigChanged:     "the database settings in .treeline.yml changed since the request was captured",
-	reasonHooksChanged:      "the release hooks in .treeline.yml changed since the request was captured",
-	reasonTargetChanged:     "the worktree directory or its Git identity changed",
-	reasonRemovalRefused:    "the worktree cannot be removed as requested",
-	reasonOperationChanged:  "the retained operation changed during this run",
-	reasonAllocationChanged: "the allocation or other worktrees' databases could not be confirmed",
-	reasonManagedHosts:      "the managed hosts entries or router domain changed or could not be read",
-	reasonHostsPrivilege:    "updating the managed hosts entries needs administrator privilege",
-	reasonSupervisor:        "the dev server supervisor is still running or could not be verified",
-	reasonManagedDev:        "the managed development release checks refused the target",
-	reasonCancelled:         "the request was cancelled",
-	reasonUnconfigured:      "this release executor is missing a required component",
+	reasonDatabaseUnbound:    "database.host, database.port or database.user is unset and the creation defaults cannot be stated for this PostgreSQL client; set them in .treeline.yml",
+	reasonPGEnvironment:      "a PG* environment variable other than PGPASSWORD or PGPASSFILE is set and could redirect the database connection",
+	reasonDatabasePlan:       "the database cleanup plan could not be prepared",
+	reasonConfigChanged:      "the database settings in .treeline.yml changed since the request was captured",
+	reasonHooksChanged:       "the release hooks in .treeline.yml changed since the request was captured",
+	reasonTargetChanged:      "the worktree directory or its Git identity changed",
+	reasonRemovalRefused:     "the worktree cannot be removed as requested",
+	reasonOperationChanged:   "the retained operation changed during this run",
+	reasonAllocationChanged:  "the allocation or other worktrees' databases could not be confirmed",
+	reasonManagedHosts:       "the managed hosts entries or router domain changed or could not be read",
+	reasonHostsPrivilege:     "updating the managed hosts entries needs administrator privilege",
+	reasonSupervisor:         "the dev server supervisor is still running or could not be verified",
+	reasonManagedDev:         "the managed development release checks refused the target",
+	reasonCancelled:          "the request was cancelled",
+	reasonUnconfigured:       "this release executor is missing a required component",
+	reasonTargetAbsentSQLite: "the worktree directory no longer exists and held its SQLite databases, so their drop cannot be checked",
+	reasonTargetAbsentConfig: "the worktree directory no longer exists and the main worktree's .treeline.yml is not identical to the one captured with the request, so the database connection cannot be bound; restore that content there and resume",
 }
 
 // databaseCleanupReason names a refused checked-cleanup plan.
@@ -102,6 +121,14 @@ func writeReleaseReason(w io.Writer, reason string) {
 		return
 	}
 	_, _ = fmt.Fprintf(w, "gtl: release refused: %s: %s\n", reason, text)
+}
+
+func writeReleaseNotice(w io.Writer, notice string) {
+	text, ok := releaseNoticeText[notice]
+	if !ok || w == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "gtl: release notice: %s: %s\n", notice, text)
 }
 
 func (e *releaseExecutor) Start(ctx context.Context, intent registry.ReleaseRequest) (*registry.ReleaseOperation, error) {
@@ -165,6 +192,7 @@ func (e *releaseExecutor) run(ctx context.Context, intent registry.ReleaseReques
 		}
 		op = &prepared
 	}
+	noticed := map[string]bool{}
 	for {
 		if op.Outcome() == "completed" {
 			return op, nil
@@ -209,12 +237,22 @@ func (e *releaseExecutor) run(ctx context.Context, intent registry.ReleaseReques
 				gateCode = "preflight_unavailable"
 			}
 		}
+		if gateCode == "" && reason != "" && !noticed[reason] {
+			noticed[reason] = true
+			writeReleaseNotice(e.Notice, reason)
+		}
 		if ctx.Err() != nil {
 			return op, releaseRefusal("cancelled")
 		}
 		token, err := e.Registry.BeginReleasePhase(intent.OperationID, next, op.Revision)
 		if err != nil {
-			return e.latest(intent.OperationID, "phase_refused")
+			latest, refusal := e.latest(intent.OperationID, "phase_refused")
+			if gateCode != "" {
+				// The registry refused to record the gate, which a replaced
+				// target causes; the gate's reason still says why.
+				refusal = &releaseExecutionError{Code: "phase_refused", Reason: reason}
+			}
+			return latest, refusal
 		}
 		if gateCode != "" {
 			if _, err := e.Registry.RecordReleasePhase(token, gate); err != nil {

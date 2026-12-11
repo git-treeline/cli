@@ -71,7 +71,7 @@ func (a releaseRuntimeAdapter) Run(ctx context.Context, op registry.ReleaseOpera
 	if record.State != runtimeowner.Owned || record.Owner == nil || a.Probe == nil || a.Shutdown == nil {
 		return blocked
 	}
-	if !a.Probe(ctx, *record.Owner) || ctx.Err() != nil || registry.VerifyReleaseTarget(op.Target) != nil || !a.current(op) {
+	if !a.Probe(ctx, *record.Owner) || ctx.Err() != nil || !releaseTargetPresentOrAbsent(op) || !a.current(op) {
 		return blocked
 	}
 	// Re-read after the probe, so a concurrent ordinary stop cannot be replayed.

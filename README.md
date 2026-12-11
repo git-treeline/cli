@@ -312,6 +312,22 @@ set; on macOS with Postgres.app, Homebrew or EDB clients, unset ones default to
 what setup used (the `/tmp` socket, port 5432, the current user). Any `PG*`
 variable other than `PGPASSWORD`/`PGPASSFILE` refuses the drop.
 
+If the worktree directory was deleted outside gtl while its release was
+unfinished, `gtl release resume <operation-id>` still finishes it, but only when
+the target is absent rather than replaced: nothing exists at the path (not even
+a symlink), the repository's Git directory is the one captured, and Git no
+longer tracks a live worktree there (its entry is gone or prunable, not
+locked). Release hooks cannot run without the directory and removal has nothing
+to remove; both are recorded `completed`/`ok` without running, and stderr says
+so in one line, `gtl: release notice: target_absent: <text>` (or
+`target_absent_hooks_skipped` when hooks were configured, so a `pre_release`
+dump did not run). The supervisor stop, allocation retirement and hosts update
+run as requested. A requested database drop runs only when the main worktree's
+`.treeline.yml` is byte-identical to the one captured with the request, under
+the same binding rules; otherwise resume refuses with `target_absent_config`,
+and restoring that file's content there lets it continue. Anything at the path,
+even an empty directory, still refuses with `target_changed`.
+
 The development host contract begins with
 `gtl release inspect PATH --operation-id UUID`, which returns a
 [`ReleaseRequest`](internal/registry/release_operations.go) without starting
@@ -380,7 +396,7 @@ gtl prune --merged --drop-db
 
 `--stale` removes allocations for worktrees that no longer exist on disk. `--merged` targets branches already merged into the merge target branch. Treeline auto-detects the merge target via git (works with any remote host), but you can set `merge_target` in `.treeline.yml` if your repo uses something other than `main`/`master` (e.g. `develop`, `staging`).
 
-A worktree counts as gone when its path is missing, and `gtl setup` prunes such allocations automatically. A worktree on a volume that is unmounted or moved also reads as missing, so its allocation is removed and Treeline stops tracking its database. The database itself is not dropped; reconnect the volume and run `gtl setup` in the worktree to allocate it again.
+A worktree counts as gone when its path is missing, and `gtl setup` prunes such allocations automatically. An allocation held by an unfinished release operation is skipped, and `gtl prune` names the operation to finish with `gtl release resume <operation-id>`. A worktree on a volume that is unmounted or moved also reads as missing, so its allocation is removed and Treeline stops tracking its database. The database itself is not dropped; reconnect the volume and run `gtl setup` in the worktree to allocate it again.
 
 ### 16. Manage worktree databases
 

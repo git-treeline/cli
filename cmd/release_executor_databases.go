@@ -21,6 +21,13 @@ type releaseDatabasesAdapter struct {
 }
 
 func (a releaseDatabasesAdapter) Run(ctx context.Context, op registry.ReleaseOperation) registry.PhaseResult {
+	return a.runAt(ctx, op, op.Target.Path, false)
+}
+
+// runAt drops the snapshot's databases using the config at root. For an absent
+// target root is another checkout whose config bytes must still match the
+// retained revision, and each drop first rechecks that the target is absent.
+func (a releaseDatabasesAdapter) runAt(ctx context.Context, op registry.ReleaseOperation, root string, absent bool) registry.PhaseResult {
 	blocked := registry.PhaseResult{State: "blocked", Code: "failed"}
 	if a.Registry == nil || ctx.Err() != nil || !op.Policy.DropDatabases || op.Allocation.Kind != "allocated" || op.Snapshot == nil || len(op.DatabaseConfigRevision) != 64 {
 		return blocked
@@ -42,20 +49,26 @@ func (a releaseDatabasesAdapter) Run(ctx context.Context, op registry.ReleaseOpe
 	if err != nil {
 		return blocked
 	}
-	attempted, err := format.DropDatabasesChecked(ctx, op.Target.Path, *op.Snapshot, keep, format.DatabaseCleanupCheck{
+	attempted, err := format.DropDatabasesChecked(ctx, root, *op.Snapshot, keep, format.DatabaseCleanupCheck{
 		ConfigRevision: op.DatabaseConfigRevision, NewAdapter: a.NewAdapter,
 		BeforeDrop: func() error {
 			current, err := a.Registry.GetRelease(op.OperationID)
 			if err != nil || current == nil || !reflect.DeepEqual(*current, op) {
 				return errors.New("release_binding_changed")
 			}
-			info, err := os.Lstat(op.Target.Path)
-			if err != nil || !info.IsDir() {
-				return errors.New("release_target_changed")
-			}
-			stat, ok := info.Sys().(*syscall.Stat_t)
-			if !ok || strconv.FormatUint(uint64(stat.Dev), 10) != op.Target.Directory.Dev || strconv.FormatUint(uint64(stat.Ino), 10) != op.Target.Directory.Ino {
-				return errors.New("release_target_changed")
+			if absent {
+				if !releaseTargetUnchanged(op, true) {
+					return errors.New("release_target_changed")
+				}
+			} else {
+				info, err := os.Lstat(op.Target.Path)
+				if err != nil || !info.IsDir() {
+					return errors.New("release_target_changed")
+				}
+				stat, ok := info.Sys().(*syscall.Stat_t)
+				if !ok || strconv.FormatUint(uint64(stat.Dev), 10) != op.Target.Directory.Dev || strconv.FormatUint(uint64(stat.Ino), 10) != op.Target.Directory.Ino {
+					return errors.New("release_target_changed")
+				}
 			}
 			currentKeep, err := a.survivors(op)
 			if err != nil || !reflect.DeepEqual(currentKeep, keep) {

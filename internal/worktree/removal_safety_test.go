@@ -161,3 +161,27 @@ func TestRemovalSafetyNormalAndForcedLinkedRemoval(t *testing.T) {
 		})
 	}
 }
+
+func TestParseAbsentWorktreeListing(t *testing.T) {
+	identity := func(p string) string { return p }
+	main := "worktree /repo\x00HEAD abc\x00branch refs/heads/main\x00\x00"
+	for _, tc := range []struct {
+		name, listing, primary string
+		ok                     bool
+	}{
+		{"entry gone", main, "/repo", true},
+		{"entry prunable", main + "worktree /wt\x00HEAD abc\x00branch refs/heads/l\x00prunable gitdir file points to non-existent location\x00\x00", "/repo", true},
+		{"entry live", main + "worktree /wt\x00HEAD abc\x00branch refs/heads/l\x00\x00", "", false},
+		{"entry locked", main + "worktree /wt\x00HEAD abc\x00locked\x00\x00", "", false},
+		{"target is primary", "worktree /wt\x00HEAD abc\x00prunable x\x00\x00", "", false},
+		{"bare primary", "worktree /repo.git\x00bare\x00\x00", "", true},
+		{"unreadable", "HEAD abc\x00\x00", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			primary, err := parseAbsentWorktreeListing(tc.listing, "/wt", identity)
+			if (err == nil) != tc.ok || primary != tc.primary {
+				t.Fatalf("got %q, %v", primary, err)
+			}
+		})
+	}
+}

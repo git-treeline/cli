@@ -657,6 +657,62 @@ func ValidateRemoval(worktreePath string) (string, error) {
 	return primary, nil
 }
 
+// AbsentWorktreeEntry confirms that Git no longer tracks worktreePath as a
+// live worktree of the repository whose common directory is commonDir: its
+// entry is gone or prunable. A locked or otherwise live entry is refused. It
+// returns the primary worktree's resolved path, or "" for a bare repository or
+// a primary that cannot be resolved.
+func AbsentWorktreeEntry(commonDir, worktreePath string) (string, error) {
+	listing, err := removalGit(commonDir, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return "", err
+	}
+	primary, err := parseAbsentWorktreeListing(string(listing), worktreePath, resolveListedPath)
+	if err != nil || primary == "" {
+		return "", err
+	}
+	if primary, err = filepath.EvalSymlinks(primary); err != nil {
+		return "", nil
+	}
+	return primary, nil
+}
+
+// resolveListedPath resolves the existing parent of a listed worktree path, so
+// a path Git recorded through a directory alias still matches.
+func resolveListedPath(p string) string {
+	if parent, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
+		return filepath.Join(parent, filepath.Base(p))
+	}
+	return filepath.Clean(p)
+}
+
+func parseAbsentWorktreeListing(listing, worktreePath string, resolve func(string) string) (string, error) {
+	primary := ""
+	for i, record := range strings.Split(strings.TrimSuffix(listing, "\x00\x00"), "\x00\x00") {
+		path, prunable, bare := "", false, false
+		for _, field := range strings.Split(strings.TrimSuffix(record, "\x00"), "\x00") {
+			switch {
+			case strings.HasPrefix(field, "worktree "):
+				path = strings.TrimPrefix(field, "worktree ")
+			case field == "prunable" || strings.HasPrefix(field, "prunable "):
+				prunable = true
+			case field == "bare":
+				bare = true
+			}
+		}
+		if path == "" {
+			return "", fmt.Errorf("cannot read the worktree list")
+		}
+		if i == 0 && !bare {
+			primary = path
+		}
+		if resolve(path) == worktreePath && (i == 0 || !prunable) {
+			return "", fmt.Errorf("git still tracks the worktree")
+		}
+	}
+	return primary, nil
+}
+
 func removalGit(dir string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
