@@ -44,8 +44,19 @@ func init() {
 var releaseCmd = &cobra.Command{
 	Use:   "release [PATH]",
 	Short: "Release allocated resources for a worktree",
-	Args:  cobra.MaximumNArgs(1),
+	Args: func(cmd *cobra.Command, args []string) error {
+		if archiveCommand(cmd) {
+			return nil // answered as JSON
+		}
+		return cobra.MaximumNArgs(1)(cmd, args)
+	},
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if releaseArchive {
+			return runArchiveCommand(cmd, args)
+		}
+		if releaseArchiveCheck || releaseArchiveJSON || releaseArchiveDiscard != "" {
+			return fmt.Errorf("--check, --discard and --json require --archive")
+		}
 		modes := 0
 		if len(args) > 0 {
 			modes++

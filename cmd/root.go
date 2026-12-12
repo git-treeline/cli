@@ -20,6 +20,9 @@ var rootCmd = &cobra.Command{
 	Short:         "Worktree environment manager — ports, databases, and Redis across parallel development environments",
 	SilenceErrors: true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		if archiveCommand(cmd) {
+			return nil
+		}
 		if appManagedDev() {
 			return guardAppManagedDev(cmd, args)
 		}

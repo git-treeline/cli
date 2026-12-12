@@ -85,6 +85,8 @@ func guardAppManagedDev(cmd *cobra.Command, _ []string) error {
 				lifecycle = true
 			case "claim":
 				lifecycle = !flag("inspect-json") && (text("operation-id") == "" || publicReleaseUUID(text("operation-id")))
+			case "release":
+				lifecycle = flag("archive")
 			}
 		}
 		if parent == "release" {
