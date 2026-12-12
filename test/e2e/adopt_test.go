@@ -83,6 +83,20 @@ func TestAdoptLegacyAllocation(t *testing.T) {
 		t.Fatalf("gtl setup failed: %v\n%s", err, out)
 	}
 	port := allocPort(t, findAllocation(t, gtl, repo, env))
+	schema := func() int {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(gtlHome, "registry.json"))
+		var data struct {
+			Version int `json:"version"`
+		}
+		if err != nil || json.Unmarshal(raw, &data) != nil {
+			t.Fatalf("reading registry schema: %v", err)
+		}
+		return data.Version
+	}
+	if v := schema(); v != 4 {
+		t.Fatalf("setup wrote schema %d", v)
+	}
 	if port <= 0 {
 		t.Fatal("setup did not allocate a port")
 	}
@@ -101,6 +115,9 @@ func TestAdoptLegacyAllocation(t *testing.T) {
 		t.Fatalf("adoption with a listener: %+v %v", refused, err)
 	}
 
+	if v := schema(); v != 4 {
+		t.Fatalf("refused adoption changed schema to %d", v)
+	}
 	adopted, err := adopt(t, gtl, repo, env)
 	if err != nil || adopted.Outcome != "adopted" || adopted.RuntimeBinding == nil || adopted.RuntimeBinding.Kind != "adopted_quiescent" || !adopted.RuntimeBinding.Evidence.WorktreePresent {
 		t.Fatalf("adoption: %+v %v", adopted, err)
@@ -113,6 +130,9 @@ func TestAdoptLegacyAllocation(t *testing.T) {
 		if !checked[want] {
 			t.Fatalf("evidence lacks %s: %+v", want, adopted.RuntimeBinding.Evidence.Checks)
 		}
+	}
+	if v := schema(); v != 5 {
+		t.Fatalf("adoption wrote schema %d, want 5", v)
 	}
 	again, err := adopt(t, gtl, repo, env)
 	if err != nil || again.Outcome != "unchanged" || again.RuntimeBinding.Evidence.ObservedAt != adopted.RuntimeBinding.Evidence.ObservedAt {

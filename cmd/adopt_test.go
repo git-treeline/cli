@@ -311,7 +311,7 @@ func TestAdoptMissingDirectoryAndSchemaTwoRegistry(t *testing.T) {
 	}
 	var data registry.RegistryData
 	raw, _ = os.ReadFile(reg.Path)
-	if err := json.Unmarshal(raw, &data); err != nil || data.Version != 4 {
+	if err := json.Unmarshal(raw, &data); err != nil || data.Version != 5 {
 		t.Fatalf("registry not upgraded: %v %d", err, data.Version)
 	}
 	for _, allocation := range data.Allocations {

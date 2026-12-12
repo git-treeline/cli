@@ -724,3 +724,81 @@ func TestAdoptedBindingValidation(t *testing.T) {
 		t.Fatalf("existing bindings changed shape: %s", raw)
 	}
 }
+
+func registryVersion(t *testing.T, path string) int {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		t.Fatal(err)
+	}
+	return data.Version
+}
+
+func TestAdoptedBindingIsTheOnlyReasonForSchemaFive(t *testing.T) {
+	reg, request := enrolledRequest(t)
+	if err := reg.UpdateField(request.Target.Path, "branch", "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	if v := registryVersion(t, reg.Path); v != 4 {
+		t.Fatalf("ordinary write moved schema 4 to %d", v)
+	}
+
+	adoptReg, target, legacy := releaseRegistryFixture(t)
+	_, dir := lifecycleFixture(t)
+	locks := acquireForTest(t, dir, target.Path)
+	if _, _, err := adoptReg.AdoptLegacyRuntime(locks, target.Path, legacy, adoptionFixtureEvidence()); err != nil {
+		t.Fatal(err)
+	}
+	if v := registryVersion(t, adoptReg.Path); v != 5 {
+		t.Fatalf("adoption wrote schema %d", v)
+	}
+	reopened := New(adoptReg.Path)
+	if _, err := reopened.SnapshotStrict(); err != nil {
+		t.Fatal("schema 5 not readable", err)
+	}
+	if len(reopened.Allocations()) != 1 {
+		t.Fatal("schema 5 allocations not read")
+	}
+	if err := reopened.UpdateField(target.Path, "branch", "renamed"); err != nil {
+		t.Fatal("schema 5 not writable", err)
+	}
+	if v := registryVersion(t, adoptReg.Path); v != 5 {
+		t.Fatalf("ordinary write dropped the adopted schema to %d", v)
+	}
+
+	raw, _ := os.ReadFile(adoptReg.Path)
+	downgraded := strings.Replace(string(raw), `"version": 5`, `"version": 4`, 1)
+	if downgraded == string(raw) {
+		t.Fatal("fixture version not found")
+	}
+	if err := os.WriteFile(adoptReg.Path, []byte(downgraded), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(adoptReg.Path).SnapshotStrict(); err == nil {
+		t.Fatal("schema 4 registry holding adopted_quiescent accepted")
+	}
+}
+
+func TestSchemaFiveReturnsToFourWithoutAdoptedBindings(t *testing.T) {
+	reg, request := enrolledRequest(t)
+	raw, _ := os.ReadFile(reg.Path)
+	promoted := strings.Replace(string(raw), `"version": 4`, `"version": 5`, 1)
+	if promoted == string(raw) {
+		t.Fatal("fixture version not found")
+	}
+	if err := os.WriteFile(reg.Path, []byte(promoted), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.UpdateField(request.Target.Path, "branch", "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	if v := registryVersion(t, reg.Path); v != 4 {
+		t.Fatalf("registry without adopted bindings kept schema %d", v)
+	}
+}

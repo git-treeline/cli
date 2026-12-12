@@ -186,7 +186,7 @@ func (r *Registry) EnrollFreshAllocationTx(locks *LifecycleLocks, target TargetI
 			allocation["runtime_binding"] = RuntimeBinding{Kind: "never_started"}
 			// Fresh creation does not adopt existing runtimes. Preserve legacy
 			// allocations with unknown ownership in the same atomic transaction.
-			data.Version = 4
+			data.Version = max(data.Version, 4)
 			upgradeEnrollments(data)
 			data.Allocations = append(data.Allocations, allocation)
 			result = allocation
@@ -208,7 +208,7 @@ func (r *Registry) RegisterRuntime(locks *LifecycleLocks, target TargetIdentity,
 	var result Allocation
 	err := withRuntimeTargetLock(locks, target, func() error {
 		return r.registryTransaction(func(data *RegistryData) error {
-			if data.Version != 4 || !canonicalUUID(allocationGeneration) || !validRuntimeBinding(expected) || expected.Kind == "unknown" || !canonicalUUID(generation) {
+			if data.Version < 4 || !canonicalUUID(allocationGeneration) || !validRuntimeBinding(expected) || expected.Kind == "unknown" || !canonicalUUID(generation) {
 				return fmt.Errorf("invalid runtime registration")
 			}
 			if err := verifyTarget(target, false); err != nil {
@@ -275,7 +275,7 @@ func (r *Registry) AdoptLegacyRuntime(locks *LifecycleLocks, path string, expect
 			if !sameJSON(allocation, expected) {
 				return fmt.Errorf("adoption target changed")
 			}
-			data.Version = 4
+			data.Version = max(data.Version, 4)
 			upgradeEnrollments(data)
 			allocation["runtime_binding"] = adopted
 			result, changed = adopted, true
