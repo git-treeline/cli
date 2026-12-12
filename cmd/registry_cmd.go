@@ -157,10 +157,11 @@ points to the right tool ('gtl reallocate', 'gtl registry forget').`,
 		}
 		fmt.Printf("Backed up registry to %s\n", backup)
 
-		count, err := reg.Prune()
+		count, reserved, err := reg.Prune()
 		if err != nil {
 			return err
 		}
+		reportReserved(reserved)
 		fmt.Printf("Pruned %d entries.\n", count)
 		return nil
 	},
@@ -183,7 +184,7 @@ single-entry removal for tooling integrations.`,
 			return err
 		}
 		reg := registry.New("")
-		removed, err := reg.Release(path)
+		removed, err := reg.Forget(path)
 		if err != nil {
 			return err
 		}

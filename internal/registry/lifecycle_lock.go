@@ -258,9 +258,25 @@ func (r *Registry) CheckReleaseReservations(paths []string) error {
 		}
 		for _, operation := range data.ReleaseOperations {
 			if operation.Outcome() != "completed" && (operation.Target.Path == key || err == nil && operation.Target.Directory == identity) {
-				return fmt.Errorf("target reserved by release %s", operation.OperationID)
+				return &ReservationError{operation.OperationID}
 			}
 		}
 	}
 	return nil
+}
+
+// CheckNewRelease is the reservation check for a new release of path. It
+// returns the untouched operations PrepareRelease would supersede, and refuses
+// with a ReservationError when an operation that may have had an effect holds
+// the target. Call it after acquiring the execution lock.
+func (r *Registry) CheckNewRelease(path string) ([]string, error) {
+	key, err := CanonicalLifecycleTarget(path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := r.readReleaseStore()
+	if err != nil {
+		return nil, err
+	}
+	return supersededBy(data, key)
 }

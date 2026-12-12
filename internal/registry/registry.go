@@ -823,21 +823,60 @@ func branchExistsInWorktree(worktreePath, branch string) bool {
 	return !errors.As(err, &exit)
 }
 
-func (r *Registry) Prune() (int, error) {
-	count := 0
-	err := r.withLock(func(data *RegistryData) {
-		filtered := make([]Allocation, 0, len(data.Allocations))
-		for _, a := range data.Allocations {
-			wt := GetString(a, "worktree")
-			if _, err := os.Stat(wt); PathIsGone(err) {
-				count++
-			} else {
-				filtered = append(filtered, a)
-			}
-		}
-		data.Allocations = filtered
+// ReservedAllocation is a row that stays because an unfinished release that may
+// have had an effect holds it.
+type ReservedAllocation struct{ Worktree, OperationID string }
+
+// Prune removes allocations whose directory is gone. Like PruneStale it returns
+// how many it removed and the rows it had to keep for a release.
+func (r *Registry) Prune() (int, []ReservedAllocation, error) {
+	return r.dropAllocations(func(a Allocation) bool {
+		_, err := os.Stat(GetString(a, "worktree"))
+		return PathIsGone(err)
 	})
-	return count, err
+}
+
+// Forget removes the allocation of one path, refusing with a ReservationError
+// when an unfinished release that may have had an effect holds it.
+func (r *Registry) Forget(worktreePath string) (bool, error) {
+	resolved := resolvePath(worktreePath)
+	count, reserved, err := r.dropAllocations(func(a Allocation) bool {
+		return resolvePath(GetString(a, "worktree")) == resolved
+	})
+	if err == nil && len(reserved) > 0 {
+		err = &ReservationError{reserved[0].OperationID}
+	}
+	return count > 0, err
+}
+
+// dropAllocations removes the selected rows in one write. An untouched release
+// operation holding a row goes with it: the store refuses an unfinished
+// operation without its allocation. A row held by any other unfinished
+// operation stays.
+func (r *Registry) dropAllocations(selected func(Allocation) bool) (count int, reserved []ReservedAllocation, err error) {
+	err = r.registryTransaction(func(data *RegistryData) error {
+		kept := make([]Allocation, 0, len(data.Allocations))
+		for _, a := range data.Allocations {
+			if !selected(a) {
+				kept = append(kept, a)
+				continue
+			}
+			err := dropUntouched(data, resolvePath(GetString(a, "worktree")))
+			var held *ReservationError
+			if errors.As(err, &held) {
+				reserved = append(reserved, ReservedAllocation{GetString(a, "worktree"), held.OperationID})
+				kept = append(kept, a)
+				continue
+			}
+			count++
+		}
+		data.Allocations = kept
+		return nil
+	}, true)
+	if err != nil {
+		return 0, nil, err
+	}
+	return count, reserved, nil
 }
 
 // PathIsGone reports whether a Stat error means the path no longer exists.
@@ -858,20 +897,8 @@ func PathIsGone(err error) bool {
 // Standalone clones are explicitly preserved: they are full repositories
 // not tied to a parent's worktree list, and the older check incorrectly
 // flagged them as stale (this is what nuked Conductor workspaces).
-func (r *Registry) PruneStale() (int, error) {
-	count := 0
-	err := r.withLock(func(data *RegistryData) {
-		filtered := make([]Allocation, 0, len(data.Allocations))
-		for _, a := range data.Allocations {
-			if isStaleEntry(a) {
-				count++
-				continue
-			}
-			filtered = append(filtered, a)
-		}
-		data.Allocations = filtered
-	})
-	return count, err
+func (r *Registry) PruneStale() (int, []ReservedAllocation, error) {
+	return r.dropAllocations(isStaleEntry)
 }
 
 // isStaleEntry returns true when the registry entry should be removed by

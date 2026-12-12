@@ -95,11 +95,11 @@ func runReleaseSingleContext(ctx context.Context, args []string) error {
 		// Cleanup does not change the completed operation or its receipt.
 		defer func() { _ = locks.Close() }()
 	}
-	if err := reg.CheckReleaseReservations([]string{absPath}); err != nil {
-		return fmt.Errorf("cannot read release allocation: %w", err)
-	}
 	alloc, err := reg.FindForRelease(absPath)
 	if err != nil {
+		return fmt.Errorf("cannot read release allocation: %w", err)
+	}
+	if err := checkReleaseReservation(reg, absPath, alloc); err != nil {
 		return fmt.Errorf("cannot read release allocation: %w", err)
 	}
 	if releaseRemoveWorktree {
@@ -332,8 +332,10 @@ func releaseAndTeardown(reg *registry.Registry, allocs []registry.Allocation, dr
 	}
 	// Cleanup does not change the completed operation or its receipt.
 	defer func() { _ = locks.Close() }()
-	if err := reg.CheckReleaseReservations(targets); err != nil {
-		return 0, err
+	for i, allocation := range allocs {
+		if err := checkReleaseReservation(reg, targets[i], allocation); err != nil {
+			return 0, err
+		}
 	}
 	current, err := reg.ReleasePreflight()
 	if err != nil {
@@ -418,6 +420,19 @@ func releaseAndTeardown(reg *registry.Registry, allocs []registry.Allocation, dr
 		}
 	}
 	return trackedCount + count, nil
+}
+
+// checkReleaseReservation admits a release of path. A tracked allocation goes
+// through the checked executor, whose start supersedes an operation that did
+// nothing; the compatibility path cannot, so it refuses any unfinished one.
+func checkReleaseReservation(reg *registry.Registry, path string, allocation registry.Allocation) error {
+	if allocation != nil {
+		if binding, err := registry.AllocationRuntimeBinding(allocation); err == nil && binding.Kind != "unknown" {
+			_, err := reg.CheckNewRelease(path)
+			return err
+		}
+	}
+	return reg.CheckReleaseReservations([]string{path})
 }
 
 // releaseHookEntry pairs a worktree with its post_release commands, captured

@@ -222,7 +222,7 @@ func (s *Setup) Run() (*allocator.Allocation, error) {
 		if err := s.handleProjectRename(); err != nil {
 			return nil, err
 		}
-		if pruned, err := s.Registry.Prune(); err == nil && pruned > 0 {
+		if pruned, _, err := s.Registry.Prune(); err == nil && pruned > 0 {
 			s.log("Reclaimed %d stale allocation(s)", pruned)
 		}
 	}

@@ -164,15 +164,20 @@ func TestReleaseInspectReservedAndExistingOperationRequireResume(t *testing.T) {
 	if _, _, err := e.Registry.PrepareRelease(intent); err != nil {
 		t.Fatal(err)
 	}
+	commandLifecycleBegin(t, e.Registry, intent.OperationID)
 	before, _ := os.ReadFile(e.Registry.Path)
 	for _, id := range []string{initial.OperationID, uuid.NewString()} {
-		_, _, err := executeReleaseInspect(t, e.Registry.Path, initial.Target.Path, "--operation-id", id)
+		_, _, stderr, err := executeReleaseInspectStderr(t, e.Registry.Path, initial.Target.Path, "--operation-id", id)
 		want := "reservation_refused"
 		if id == initial.OperationID {
 			want = "operation_exists_use_resume"
 		}
 		if err == nil || err.Error() != want {
 			t.Fatalf("want %s, got %v", want, err)
+		}
+		held := strings.HasPrefix(stderr, "gtl: release refused: reservation_held: ") && strings.HasSuffix(stderr, " "+initial.OperationID+"\n")
+		if held != (id != initial.OperationID) {
+			t.Fatalf("reason line for %s: %q", want, stderr)
 		}
 	}
 	after, _ := os.ReadFile(e.Registry.Path)

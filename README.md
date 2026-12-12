@@ -320,6 +320,12 @@ cleanup or retaining an operation. Explicit `--drop-db`, `--remove-worktree`,
 The host must retain that exact request before submitting it to
 `gtl release start` as bounded JSON on stdin. Use the same status/resume commands
 after a lost response; do not inspect again to replace an interrupted request.
+A new request replaces an earlier one for the same worktree only while none of
+the earlier one's phases has completed, started or become uncertain; otherwise it
+is refused with `reservation_refused`, and stderr names the operation to resume.
+`gtl registry forget` and `gtl prune` follow the same rule.
+Release never asks for a password: a managed `/etc/hosts` entry it cannot edit is
+left for the next `gtl serve hosts sync` and reported on stderr.
 Its explicit policies independently select
 database cleanup, directory removal, dirty removal and hook-failure override.
 Submitting a request does not silently enable any of them. JSON responses use

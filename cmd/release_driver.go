@@ -14,10 +14,8 @@ import (
 	"github.com/git-treeline/cli/internal/config"
 	"github.com/git-treeline/cli/internal/devresources"
 	"github.com/git-treeline/cli/internal/format"
-	"github.com/git-treeline/cli/internal/proxy"
 	"github.com/git-treeline/cli/internal/registry"
 	"github.com/git-treeline/cli/internal/runtimeowner"
-	"github.com/git-treeline/cli/internal/service"
 	"github.com/git-treeline/cli/internal/setup"
 	"github.com/git-treeline/cli/internal/supervisor"
 	"github.com/git-treeline/cli/internal/worktree"
@@ -30,7 +28,6 @@ type releaseDriver struct {
 	hooks           releaseHooksAdapter
 	hosts           releaseHostsAdapter
 	skipHosts       bool
-	checkHosts      func(service.ManagedHostsSnapshot) error
 	validateRemoval func(string) (string, error)
 	remove          func(context.Context, registry.ReleaseOperation) registry.PhaseResult
 }
@@ -177,7 +174,9 @@ func productionReleaseExecutor(reg *registry.Registry) (*releaseExecutor, error)
 	if err != nil {
 		return nil, err
 	}
-	return &releaseExecutor{Registry: reg, Preflight: d.preflight, RunPhase: d.run, RecoverSupervisor: func(ctx context.Context, op registry.ReleaseOperation) bool { return d.runtimeFor(op).Recover(ctx, op) }}, nil
+	e := &releaseExecutor{Registry: reg, Preflight: d.preflight, RunPhase: d.run, RecoverSupervisor: func(ctx context.Context, op registry.ReleaseOperation) bool { return d.runtimeFor(op).Recover(ctx, op) }}
+	d.hosts.Leftover = func(note string) { e.Notes = append(e.Notes, note) }
+	return e, nil
 }
 
 func productionReleaseDriver(reg *registry.Registry) (*releaseDriver, error) {
@@ -188,7 +187,7 @@ func productionReleaseDriver(reg *registry.Registry) (*releaseDriver, error) {
 	if uc.LoadError() != nil || !releaseHostsDomainValid(uc.RouterDomain()) {
 		return nil, releaseRefusal("config_unavailable")
 	}
-	d := &releaseDriver{registry: reg, databases: releaseDatabasesAdapter{Registry: reg}, hooks: releaseHooksAdapter{Registry: reg, RunHook: RunCheckedHook}, hosts: releaseHostsAdapter{Registry: reg, Domain: uc.RouterDomain()}, checkHosts: service.CheckManagedHostsWrite, validateRemoval: worktree.ValidateRemoval, remove: releaseWorktreePhase}
+	d := &releaseDriver{registry: reg, databases: releaseDatabasesAdapter{Registry: reg}, hooks: releaseHooksAdapter{Registry: reg, RunHook: RunCheckedHook}, hosts: releaseHostsAdapter{Registry: reg, Domain: uc.RouterDomain()}, validateRemoval: worktree.ValidateRemoval, remove: releaseWorktreePhase}
 	d.skipHosts = appManagedDev() && uc.RouterMode() == config.RouterModeDisabled
 	d.runtime = releaseRuntimeAdapter{Registry: reg, Probe: func(ctx context.Context, owner runtimeowner.Owner) bool {
 		return ctx.Err() == nil && runtimeowner.VerifyOwner(owner)
@@ -221,6 +220,9 @@ func remainingReleasePhase(op registry.ReleaseOperation, name registry.ReleasePh
 	return false
 }
 
+// The managed hosts entry is not a prerequisite: releaseHostsAdapter leaves it
+// in place when it cannot be edited, so preflight never asks about it.
+//
 // preflight returns the gate result and, when it refuses, a reason code (the
 // reason* constants) naming why. The code is printed, never recorded: the receipt keeps its codes.
 func (d *releaseDriver) preflight(ctx context.Context, op registry.ReleaseOperation) (registry.PhaseResult, string) {
@@ -290,44 +292,6 @@ func (d *releaseDriver) preflight(ctx context.Context, op registry.ReleaseOperat
 				return registry.PhaseResult{State: "blocked", Code: "config_changed"}, reasonConfigChanged
 			}
 			return blocked, databaseCleanupReason(err)
-		}
-	}
-	if !d.skipHosts && remainingReleasePhase(op, registry.PhaseHosts) {
-		domain := strings.ToLower(d.hosts.Domain)
-		if !releaseHostsDomainValid(domain) {
-			return registry.PhaseResult{State: "blocked", Code: "config_changed"}, reasonManagedHosts
-		}
-		desired, err := d.hosts.desiredExcluding(domain, &op)
-		if err != nil {
-			return blocked, reasonManagedHosts
-		}
-		read := d.hosts.Read
-		if read == nil {
-			read = func() (service.ManagedHostsSnapshot, error) { return service.ReadManagedHostsStrict("") }
-		}
-		snapshot, err := read()
-		if err != nil {
-			return blocked, reasonManagedHosts
-		}
-		released := strings.ToLower(proxy.RouteKey(op.Snapshot.Project, op.Snapshot.Branch) + "." + domain)
-		// Unknown managed aliases may reflect changed routing configuration.
-		// Do not certify cleanup using a newly selected domain after restart.
-		managed := normalizedReleaseHosts(snapshot.Hostnames())
-		for _, host := range managed {
-			if host != released && !slices.Contains(desired, host) {
-				return registry.PhaseResult{State: "blocked", Code: "config_changed"}, reasonManagedHosts
-			}
-		}
-		if op.Snapshot.Project != "" && slices.Contains(managed, released) && !slices.Equal(managed, desired) {
-			if d.checkHosts == nil {
-				return blocked, reasonUnconfigured
-			}
-			if err := d.checkHosts(snapshot); err != nil {
-				if errors.Is(err, service.ErrHostsPrivilegeRequired) {
-					return registry.PhaseResult{State: "blocked", Code: "privilege_required"}, reasonHostsPrivilege
-				}
-				return blocked, reasonManagedHosts
-			}
 		}
 	}
 	return registry.PhaseResult{State: "completed", Code: "ok"}, ""

@@ -185,7 +185,7 @@ func TestPruneStale_PreservesStandaloneClones(t *testing.T) {
 		"project": "clients", "branch": "feature/x", "worktree": clone, "port": float64(3022),
 	})
 
-	count, err := reg.PruneStale()
+	count, _, err := reg.PruneStale()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestPruneStale_RemovesMissingDirectory(t *testing.T) {
 		"project": "g", "branch": "main", "worktree": gone, "port": float64(3022),
 	})
 
-	count, err := reg.PruneStale()
+	count, _, err := reg.PruneStale()
 	if err != nil {
 		t.Fatal(err)
 	}

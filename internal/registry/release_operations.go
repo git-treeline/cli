@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -168,6 +169,19 @@ func (o ReleaseOperation) Outcome() string {
 		return "completed"
 	}
 	return "prepared"
+}
+
+// Untouched reports that the record proves no cleanup ran: every phase is
+// pending, or blocked, which adapters record only before dispatching an effect
+// and which resume may run again. A started or uncertain phase may have had an
+// effect, and a completed one counts as having had it.
+func (o ReleaseOperation) Untouched() bool {
+	for _, p := range o.Phases {
+		if p.State != "pending" && p.State != "blocked" {
+			return false
+		}
+	}
+	return true
 }
 func phaseComplete(o ReleaseOperation, phase ReleasePhase) bool {
 	for _, p := range o.Phases {
@@ -359,13 +373,53 @@ func allocationAt(d RegistryData, p string) Allocation {
 	}
 	return nil
 }
-func reservationFor(d *RegistryData, p string) error {
+
+// ReservationError names the unfinished release operation that holds a target.
+type ReservationError struct{ OperationID string }
+
+func (e *ReservationError) Error() string {
+	return "target reserved by release " + e.OperationID
+}
+
+func reservationsFor(d RegistryData, p string) []ReleaseOperation {
 	observed, observedErr := directoryIdentity(p)
+	var held []ReleaseOperation
 	for _, o := range d.ReleaseOperations {
 		if o.Outcome() != "completed" && (o.Target.Path == p || observedErr == nil && o.Target.Directory == observed) {
-			return fmt.Errorf("target reserved by release %s", o.OperationID)
+			held = append(held, o)
 		}
 	}
+	return held
+}
+func reservationFor(d *RegistryData, p string) error {
+	if held := reservationsFor(*d, p); len(held) > 0 {
+		return &ReservationError{held[0].OperationID}
+	}
+	return nil
+}
+
+// supersededBy lists the untouched operations a new release of p replaces, or
+// refuses when any operation holding p may have had an effect.
+func supersededBy(d RegistryData, p string) ([]string, error) {
+	var ids []string
+	for _, o := range reservationsFor(d, p) {
+		if !o.Untouched() {
+			return nil, &ReservationError{o.OperationID}
+		}
+		ids = append(ids, o.OperationID)
+	}
+	return ids, nil
+}
+
+// dropUntouched removes the operations supersededBy lists, or nothing.
+func dropUntouched(d *RegistryData, p string) error {
+	ids, err := supersededBy(*d, p)
+	if err != nil {
+		return err
+	}
+	d.ReleaseOperations = slices.DeleteFunc(d.ReleaseOperations, func(o ReleaseOperation) bool {
+		return slices.Contains(ids, o.OperationID)
+	})
 	return nil
 }
 func protectReservations(before, after RegistryData) error {
@@ -374,7 +428,7 @@ func protectReservations(before, after RegistryData) error {
 			continue
 		}
 		if !sameJSON(allocationPath(before, o.Target.Path), allocationPath(after, o.Target.Path)) || o.Allocation.Kind == "allocated" && !sameJSON(allocationGeneration(before, o.Allocation.Generation), allocationGeneration(after, o.Allocation.Generation)) {
-			return fmt.Errorf("target reserved by release %s", o.OperationID)
+			return &ReservationError{o.OperationID}
 		}
 	}
 	return nil
@@ -628,6 +682,11 @@ func (r *Registry) EnrollAllocation(target TargetIdentity, expected Allocation) 
 	}
 	return result, nil
 }
+
+// PrepareRelease retains a new operation. Untouched operations holding the same
+// target are dropped in the same transaction: the store allows one unfinished
+// operation per target, and calling them completed would be false. A process
+// still holding a dropped operation cannot begin a phase of it.
 func (r *Registry) PrepareRelease(input ReleaseRequest) (ReleaseOperation, bool, error) {
 	var result ReleaseOperation
 	existing := false
@@ -656,7 +715,7 @@ func (r *Registry) PrepareRelease(input ReleaseRequest) (ReleaseOperation, bool,
 				return err
 			}
 		}
-		if err := reservationFor(d, input.Target.Path); err != nil {
+		if err := dropUntouched(d, input.Target.Path); err != nil {
 			return err
 		}
 		a := allocationAt(*d, input.Target.Path)

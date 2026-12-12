@@ -65,20 +65,13 @@ func TestReleaseDriverManagedDevDisabledRouter(t *testing.T) {
 			if err := os.WriteFile(hosts, []byte(releaseHostsContent("lifecycle-fixture.example.test")), 0600); err != nil {
 				t.Fatal(err)
 			}
-			reads, checks, writes := 0, 0, 0
+			reads, writes := 0, 0
 			d.hosts.Read = func() (service.ManagedHostsSnapshot, error) {
 				if tt.skip {
 					t.Fatal("managed dev disabled router accessed hosts")
 				}
 				reads++
 				return service.ReadManagedHostsStrict(hosts)
-			}
-			d.checkHosts = func(service.ManagedHostsSnapshot) error {
-				if tt.skip {
-					t.Fatal("managed dev disabled router checked hosts privileges")
-				}
-				checks++
-				return nil
 			}
 			d.hosts.Write = func(service.ManagedHostsSnapshot, []string) error {
 				if tt.skip {
@@ -105,8 +98,8 @@ func TestReleaseDriverManagedDevDisabledRouter(t *testing.T) {
 			if !found {
 				t.Fatal("hosts phase missing from completed receipt")
 			}
-			if tt.skip && (reads != 0 || checks != 0 || writes != 0) || !tt.skip && (reads < 2 || checks < 1 || writes != 1) {
-				t.Fatalf("hosts reads=%d checks=%d writes=%d", reads, checks, writes)
+			if tt.skip && (reads != 0 || writes != 0) || !tt.skip && (reads != 2 || writes != 1) {
+				t.Fatalf("hosts reads=%d writes=%d", reads, writes)
 			}
 		})
 	}

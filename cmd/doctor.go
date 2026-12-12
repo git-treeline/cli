@@ -500,7 +500,8 @@ func runAutoFixDefault(a doctor.FixAction) error {
 	case doctor.FixReloadPF:
 		return service.ReloadPortForward()
 	case doctor.FixPrune:
-		_, err := registry.New("").Prune()
+		_, reserved, err := registry.New("").Prune()
+		reportReserved(reserved)
 		return err
 	}
 	return fmt.Errorf("unknown fix action: %s", a)

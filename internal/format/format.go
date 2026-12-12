@@ -354,13 +354,8 @@ func DropDatabasesChecked(ctx context.Context, root string, snapshot registry.Cl
 	if len(names) > 1 {
 		if lister, ok := adapter.(databaseLister); ok {
 			listed, err = lister.ListDatabases()
-			if err != nil || len(listed) > 4096 {
+			if err != nil {
 				return false, ErrDatabaseCleanupPlan
-			}
-			for _, name := range listed {
-				if !config.IsValidIdentifier(name) {
-					return false, ErrDatabaseCleanupPlan
-				}
 			}
 			haveList = true
 		} else if adapterName != "sqlite" {

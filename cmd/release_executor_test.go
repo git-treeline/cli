@@ -237,6 +237,7 @@ func TestReleaseExecutorBindingReservationAndBeginRefusals(t *testing.T) {
 			case "generation":
 				intent.Allocation.Generation = uuid.NewString()
 			case "other operation":
+				commandLifecycleBegin(t, e.Registry, intent.OperationID)
 				intent.OperationID = uuid.NewString()
 				want = "reservation_refused"
 			case "missing receipt":

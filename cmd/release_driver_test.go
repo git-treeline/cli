@@ -9,9 +9,7 @@ import (
 	"testing"
 
 	"github.com/git-treeline/cli/internal/registry"
-	"github.com/git-treeline/cli/internal/runtimeowner"
 	"github.com/git-treeline/cli/internal/service"
-	"github.com/google/uuid"
 )
 
 func TestReleaseDriverConnectsHooksRuntimeAndRetirementWithLostReply(t *testing.T) {
@@ -61,56 +59,6 @@ func TestReleaseDriverConnectsHooksRuntimeAndRetirementWithLostReply(t *testing.
 	}
 }
 
-func TestReleaseDriverRefusesRoutingChangesBeforeAnyEffects(t *testing.T) {
-	e, intent, a, _, _ := runtimeReleaseFixture(t)
-	plan, err := loadReleaseHookPlan(intent.Target.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	intent.HooksDigest = plan.digest()
-	hosts := filepath.Join(t.TempDir(), "hosts")
-	if err := os.WriteFile(hosts, []byte(releaseHostsContent("lifecycle-fixture.previous.test")), 0600); err != nil {
-		t.Fatal(err)
-	}
-	d := &releaseDriver{registry: e.Registry, runtime: a, databases: releaseDatabasesAdapter{Registry: e.Registry}, hooks: releaseHooksAdapter{Registry: e.Registry, RunHook: func(context.Context, string, string) checkedHookOutcome {
-		t.Fatal("hook ran before full preflight")
-		return hookSettledOK
-	}}, hosts: releaseHostsAdapter{Registry: e.Registry, Domain: "example.test", Read: func() (service.ManagedHostsSnapshot, error) { return service.ReadManagedHostsStrict(hosts) }}}
-	e.Preflight, e.RunPhase = d.preflight, d.run
-	op, err := e.Start(context.Background(), intent)
-	if err == nil || op == nil || op.Outcome() != "blocked" || op.Phases[0].Code != "config_changed" {
-		t.Fatal(op, err)
-	}
-	if allocation, err := e.Registry.FindForRelease(intent.Target.Path); err != nil || allocation == nil {
-		t.Fatal("preflight retired allocation", err)
-	}
-}
-
-func TestReleaseDriverHostsPermissionPrecedesCleanup(t *testing.T) {
-	e, intent, a, _, _ := runtimeReleaseFixture(t)
-	plan, err := loadReleaseHookPlan(intent.Target.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	intent.HooksDigest = plan.digest()
-	hosts := filepath.Join(t.TempDir(), "hosts")
-	if err := os.WriteFile(hosts, []byte(releaseHostsContent("lifecycle-fixture.example.test")), 0600); err != nil {
-		t.Fatal(err)
-	}
-	d := &releaseDriver{registry: e.Registry, runtime: a, databases: releaseDatabasesAdapter{Registry: e.Registry}, hooks: releaseHooksAdapter{Registry: e.Registry, RunHook: func(context.Context, string, string) checkedHookOutcome {
-		t.Fatal("hook ran without cleanup privilege")
-		return hookSettledOK
-	}}, hosts: releaseHostsAdapter{Registry: e.Registry, Domain: "example.test", Read: func() (service.ManagedHostsSnapshot, error) { return service.ReadManagedHostsStrict(hosts) }}, checkHosts: func(service.ManagedHostsSnapshot) error { return service.ErrHostsPrivilegeRequired }}
-	e.Preflight, e.RunPhase = d.preflight, d.run
-	op, err := e.Start(context.Background(), intent)
-	if err == nil || op == nil || op.Phases[0].Code != "privilege_required" {
-		t.Fatal(op, err)
-	}
-	if record, err := a.Outcomes.Get(context.Background(), intent.RuntimeBinding.Generation); err != nil || record.State != runtimeowner.Owned {
-		t.Fatal("preflight stopped runtime", err)
-	}
-}
-
 func TestReleaseDriverSharedRouteNeedsNoHostsPrivilegeOrWrite(t *testing.T) {
 	e, intent := releaseExecutorFixture(t)
 	intent.Policy.DropDatabases = false
@@ -132,20 +80,19 @@ func TestReleaseDriverSharedRouteNeedsNoHostsPrivilegeOrWrite(t *testing.T) {
 	if err := os.WriteFile(hosts, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	checks, writes := 0, 0
+	writes := 0
 	d := &releaseDriver{registry: e.Registry,
 		runtime: releaseRuntimeAdapter{Registry: e.Registry},
 		hooks: releaseHooksAdapter{Registry: e.Registry, RunHook: func(context.Context, string, string) checkedHookOutcome {
 			t.Fatal("empty plan ran a hook")
 			return hookUncertain
 		}},
-		hosts:      releaseHostsAdapter{Registry: e.Registry, Domain: "example.test", Read: func() (service.ManagedHostsSnapshot, error) { return service.ReadManagedHostsStrict(hosts) }, Write: func(service.ManagedHostsSnapshot, []string) error { writes++; return service.ErrHostsPrivilegeRequired }},
-		checkHosts: func(service.ManagedHostsSnapshot) error { checks++; return service.ErrHostsPrivilegeRequired },
+		hosts: releaseHostsAdapter{Registry: e.Registry, Domain: "example.test", Read: func() (service.ManagedHostsSnapshot, error) { return service.ReadManagedHostsStrict(hosts) }, Write: func(service.ManagedHostsSnapshot, []string) error { writes++; return service.ErrHostsPrivilegeRequired }},
 	}
 	e.Preflight, e.RunPhase = d.preflight, d.run
 	completed, err := e.Start(context.Background(), intent)
-	if err != nil || completed == nil || completed.Outcome() != "completed" || checks != 0 || writes != 0 {
-		t.Fatalf("release=%+v err=%v privilege checks=%d writes=%d", completed, err, checks, writes)
+	if err != nil || completed == nil || completed.Outcome() != "completed" || writes != 0 {
+		t.Fatalf("release=%+v err=%v writes=%d", completed, err, writes)
 	}
 	after, err := os.ReadFile(hosts)
 	if err != nil || string(after) != content {
@@ -153,30 +100,5 @@ func TestReleaseDriverSharedRouteNeedsNoHostsPrivilegeOrWrite(t *testing.T) {
 	}
 	if allocation, err := e.Registry.FindForRelease(survivor); err != nil || allocation == nil {
 		t.Fatal("shared-route survivor retired", err)
-	}
-}
-
-func TestReleaseDriverProjectedHostsExcludeOnlyExactRetiringAllocation(t *testing.T) {
-	e, intent := releaseExecutorFixture(t)
-	a := releaseHostsAdapter{Registry: e.Registry}
-	operation := registry.ReleaseOperation{ReleaseRequest: intent}
-	desired, err := a.desiredExcluding("example.test", &operation)
-	if err != nil || len(desired) != 0 {
-		t.Fatalf("retiring route retained: %v %v", desired, err)
-	}
-	for _, change := range []func(*registry.ReleaseOperation){
-		func(op *registry.ReleaseOperation) { op.Allocation.Generation = uuid.NewString() },
-		func(op *registry.ReleaseOperation) { op.Target.Path = filepath.Join(t.TempDir(), "other") },
-	} {
-		changed := operation
-		change(&changed)
-		desired, err := a.desiredExcluding("example.test", &changed)
-		if err != nil || !reflect.DeepEqual(desired, []string{"lifecycle-fixture.example.test"}) {
-			t.Fatalf("nonmatching identity removed route: %v %v", desired, err)
-		}
-	}
-	desired, err = a.desired("example.test")
-	if err != nil || !reflect.DeepEqual(desired, []string{"lifecycle-fixture.example.test"}) {
-		t.Fatalf("actual adapter survivor calculation changed: %v %v", desired, err)
 	}
 }

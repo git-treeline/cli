@@ -135,7 +135,7 @@ func TestRegistry_Prune(t *testing.T) {
 	_ = reg.Allocate(Allocation{"worktree": existing})
 	_ = reg.Allocate(Allocation{"worktree": "/does/not/exist"})
 
-	count, _ := reg.Prune()
+	count, _, _ := reg.Prune()
 	if count != 1 {
 		t.Errorf("expected 1 pruned, got %d", count)
 	}
@@ -163,7 +163,7 @@ func TestRegistry_PruneStale_RemovesMissingDirs(t *testing.T) {
 	reg := newTestRegistry(t)
 	_ = reg.Allocate(Allocation{"worktree": "/does/not/exist/at/all"})
 
-	count, err := reg.PruneStale()
+	count, _, err := reg.PruneStale()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestRegistry_Prune_AllStale(t *testing.T) {
 	_ = reg.Allocate(Allocation{"worktree": "/no/such/dir/b", "project": "p"})
 	_ = reg.Allocate(Allocation{"worktree": "/no/such/dir/c", "project": "p"})
 
-	count, err := reg.Prune()
+	count, _, err := reg.Prune()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +428,7 @@ func TestRegistry_Prune_NoneStale(t *testing.T) {
 	_ = reg.Allocate(Allocation{"worktree": wt1})
 	_ = reg.Allocate(Allocation{"worktree": wt2})
 
-	count, err := reg.Prune()
+	count, _, err := reg.Prune()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +446,7 @@ func TestRegistry_Prune_KeepsWorktreeWhenStatFailsForOtherReasons(t *testing.T) 
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
-	for name, prune := range map[string]func(*Registry) (int, error){
+	for name, prune := range map[string]func(*Registry) (int, []ReservedAllocation, error){
 		"Prune":      (*Registry).Prune,
 		"PruneStale": (*Registry).PruneStale,
 	} {
@@ -465,7 +465,7 @@ func TestRegistry_Prune_KeepsWorktreeWhenStatFailsForOtherReasons(t *testing.T) 
 			}
 			t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
 
-			count, err := prune(reg)
+			count, _, err := prune(reg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -485,7 +485,7 @@ func TestRegistry_Prune_MixedWithMetadata(t *testing.T) {
 	_ = reg.Allocate(Allocation{"worktree": existing, "project": "myapp", "port": float64(3000), "database": "myapp_dev"})
 	_ = reg.Allocate(Allocation{"worktree": "/gone/stale", "project": "myapp", "port": float64(3010), "database": "myapp_dev_stale"})
 
-	count, _ := reg.Prune()
+	count, _, _ := reg.Prune()
 	if count != 1 {
 		t.Errorf("expected 1 pruned, got %d", count)
 	}
