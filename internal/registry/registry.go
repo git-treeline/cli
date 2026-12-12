@@ -421,6 +421,7 @@ func (r *Registry) AllocateTx(worktree string, compute func(used UsedResources) 
 		}
 
 		entry["worktree"] = resolved
+		recordVolume(entry, resolved)
 		if links != nil {
 			entry["links"] = links
 		}
@@ -498,6 +499,7 @@ func (r *Registry) Allocate(entry Allocation) error {
 		worktree := GetString(entry, "worktree")
 		resolved := resolvePath(worktree)
 		entry["worktree"] = resolved
+		recordVolume(entry, resolved)
 
 		filtered := make([]Allocation, 0, len(data.Allocations))
 		for _, a := range data.Allocations {
@@ -827,13 +829,14 @@ func branchExistsInWorktree(worktreePath, branch string) bool {
 // have had an effect holds it.
 type ReservedAllocation struct{ Worktree, OperationID string }
 
-// Prune removes allocations whose directory is gone. Like PruneStale it returns
-// how many it removed and the rows it had to keep for a release.
+// Prune removes allocations whose directory is gone (see AllocationGone), after
+// following the worktrees that were moved. Like PruneStale it returns how many
+// it removed and the rows it had to keep for a release.
 func (r *Registry) Prune() (int, []ReservedAllocation, error) {
-	return r.dropAllocations(func(a Allocation) bool {
-		_, err := os.Stat(GetString(a, "worktree"))
-		return PathIsGone(err)
-	})
+	if _, err := r.FollowMoves(); err != nil {
+		return 0, nil, err
+	}
+	return r.dropAllocations(AllocationGone)
 }
 
 // Forget removes the allocation of one path, refusing with a ReservationError
@@ -883,9 +886,7 @@ func (r *Registry) dropAllocations(selected func(Allocation) bool) (count int, r
 // Any other failure, such as a permission error, says nothing about the
 // worktree, so pruning must keep the allocation.
 //
-// A missing path is not proof the worktree was deleted: a worktree on a
-// volume that has been unmounted or moved also reports as missing, and is
-// still pruned.
+// A missing path is not proof the worktree was deleted: see AllocationGone.
 func PathIsGone(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
@@ -898,6 +899,9 @@ func PathIsGone(err error) bool {
 // not tied to a parent's worktree list, and the older check incorrectly
 // flagged them as stale (this is what nuked Conductor workspaces).
 func (r *Registry) PruneStale() (int, []ReservedAllocation, error) {
+	if _, err := r.FollowMoves(); err != nil {
+		return 0, nil, err
+	}
 	return r.dropAllocations(isStaleEntry)
 }
 
@@ -912,7 +916,7 @@ func isStaleEntry(a Allocation) bool {
 	}
 	info, err := os.Stat(wt)
 	if err != nil {
-		return PathIsGone(err)
+		return AllocationGone(a)
 	}
 	if !info.IsDir() {
 		return true

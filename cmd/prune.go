@@ -42,6 +42,12 @@ var pruneCmd = &cobra.Command{
 		}
 
 		reg := registry.New("")
+		if err := followMoves(reg); err != nil {
+			return err
+		}
+		for _, kept := range reg.MissingButKept() {
+			fmt.Fprintln(os.Stderr, style.Warnf("kept %s: %s", kept.Worktree, kept.Reason))
+		}
 
 		candidates := prunableAllocations(reg)
 		if len(candidates) == 0 && !pruneStale {
@@ -101,6 +107,21 @@ var pruneCmd = &cobra.Command{
 	},
 }
 
+// followMoves points the allocations of moved worktrees at their new folders. A
+// server started in the old folder can no longer be reached from the new one,
+// and would keep the port, so it is stopped.
+func followMoves(reg *registry.Registry) error {
+	moves, err := reg.FollowMoves()
+	if err != nil {
+		return err
+	}
+	for _, move := range moves {
+		stopWorktreeSupervisor(move.From)
+		fmt.Printf("Followed moved worktree %s to %s\n", move.From, move.To)
+	}
+	return nil
+}
+
 // reportReserved names the allocations a prune kept for an unfinished release.
 func reportReserved(reserved []registry.ReservedAllocation) {
 	for _, r := range reserved {
@@ -124,18 +145,14 @@ func splitReserved(reg *registry.Registry, allocs []registry.Allocation) (free [
 }
 
 // prunableAllocations returns the registered allocations whose worktree
-// directory no longer exists on disk — the set that a default 'prune' removes.
+// was deleted — the set that a default 'prune' removes.
 // It is used to preview the destructive operation before confirming; for
 // '--stale' the actual pruned set may also include git worktrees no longer
 // registered with their parent repo.
 func prunableAllocations(reg *registry.Registry) []registry.Allocation {
 	var out []registry.Allocation
 	for _, a := range reg.Allocations() {
-		wt := registry.GetString(a, "worktree")
-		if wt == "" {
-			continue
-		}
-		if _, err := os.Stat(wt); registry.PathIsGone(err) {
+		if registry.AllocationGone(a) {
 			out = append(out, a)
 		}
 	}

@@ -57,7 +57,10 @@ func validateData(data RegistryData) []Issue {
 		branch := GetString(a, "branch")
 
 		if wt != "" {
-			if info, err := os.Stat(wt); err != nil || !info.IsDir() {
+			info, err := os.Stat(wt)
+			// On a disk that is away, or set aside by an archive: not missing.
+			kept := PathIsGone(err) && !AllocationGone(a)
+			if !kept && (err != nil || !info.IsDir()) {
 				issues = append(issues, Issue{
 					Kind:     "missing_worktree",
 					Worktree: wt,

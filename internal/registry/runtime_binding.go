@@ -119,6 +119,7 @@ func (r *Registry) EnrollFreshAllocationTx(locks *LifecycleLocks, target TargetI
 				allocation["allocated_at"] = time.Now().UTC().Format(time.RFC3339)
 			}
 			allocation["worktree"] = target.Path
+			recordVolume(allocation, target.Path)
 			allocation["allocation_generation"] = uuid.NewString()
 			allocation["runtime_binding"] = RuntimeBinding{Kind: "never_started"}
 			// Fresh creation does not adopt existing runtimes. Preserve legacy
