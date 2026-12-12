@@ -299,6 +299,30 @@ gtl release ../myapp-feature-auth --drop-db
 git worktree remove ../myapp-feature-auth
 ```
 
+`gtl release PATH --archive` does the whole job for a program or a script, and
+can be run again after any interruption. It stops the worktree's server, runs
+`pre_release`, deletes the folder, drops its databases (closing their
+connections), removes its hosts entry and its registration, and runs
+`post_release` in the primary clone. It prints one JSON object (schema 1) with
+`status`, `reason`, `message`, `work` and `warnings`, and exits 0 only for `ready`
+and `archived`:
+
+- Uncommitted changes, new files that are not ignored, an interrupted rebase or
+  merge, changes or unpushed commits in a submodule, and commits no branch, tag or
+  remote reaches are never deleted. The answer is `refused` with
+  `uncommitted_changes` or `unreachable_commits`, and nothing has been touched.
+  `work` lists what was found with a `fingerprint` of its content.
+- `--discard FINGERPRINT` deletes exactly that work. If anything has changed since,
+  the answer is `work_changed` with a new fingerprint.
+- `--check` only answers: `ready`, or what would be refused.
+- A locked worktree, a primary clone, a worktree on a disk that is not mounted and
+  one that cannot be checked are refused. Failed hooks, databases and hosts entries
+  are `warnings`.
+
+Before it is deleted the folder is moved to a hidden name beside its place and
+checked once more, so a program that uses its path can no longer write to it. If
+it changed, it is put back.
+
 For bulk cleanup: `gtl release --project myapp --drop-db` or `gtl release --all --drop-db`.
 
 Tracked allocations retain an operation ID when release cannot finish. Use the
@@ -354,7 +378,7 @@ and `doctor` with `--json --read-only`, `claim --inspect-json --operation-id UUI
 not reap processes, create process trackers, or update stored branches.
 
 With the resource contract configured, `setup`, `new`, `claim`, `start`, `stop`,
-`restart`, and `release inspect`/`start`/`resume` are admitted after resource and
+`restart`, `release inspect`/`start`/`resume` and `release --archive` are admitted after resource and
 ownership checks. Repositories, worktrees, Git metadata, and copied fixtures
 must stay within `$HOME/.treeline-dev/workspaces`. Ports come only from four
 explicitly reserved ten-port blocks, 42000–42039, with project/branch mappings
@@ -1060,7 +1084,7 @@ gtl db name --json         # {"database": "myapp_feature_xyz"}
 | `gtl switch <branch-or-PR#>` | `--setup` `--restart` | Switch worktree to a different branch or PR — fetches, checks out, refreshes env |
 | `gtl setup [PATH]` | `--main-repo` `--dry-run` `--complete-allocation <generation>` | Allocate resources and configure a worktree (idempotent) |
 | `gtl provision [PATH]` | `--dry-run` | Make a host meet a repo's declared prerequisites (apt/services/runtimes/template DB) before setup (idempotent) |
-| `gtl release [PATH]` | `--drop-db` `--remove-worktree` `--project` `--all` `--force`/`-f` `--dry-run` | Free allocated resources (confirms before releasing unless `--force`) |
+| `gtl release [PATH]` | `--drop-db` `--remove-worktree` `--project` `--all` `--force`/`-f` `--dry-run` `--archive` `--check` `--discard` `--json` | Free allocated resources (confirms before releasing unless `--force`). `--archive` removes the whole worktree, never uncommitted work, and prints JSON |
 | `gtl port` | `--json` | Print the allocated port for the current worktree |
 | `gtl refresh` | `--dry-run` `--force`/`-f` | Re-allocate all worktrees with current reservations; restarts supervised servers |
 | `gtl doctor` | `--json` `--fix` `--read-only` | Check config, allocation, runtime, and diagnostics |
