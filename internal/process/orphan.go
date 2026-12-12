@@ -238,6 +238,13 @@ func readRecords(path string) []record {
 // between spawning a child and recording it.
 const pidReuseSlack = 5 * time.Second
 
+// IsRecorded reports whether pid is shown to be the process whose number was
+// written down at recordedAt, and not a later one that was given the same.
+func IsRecorded(pid int, recordedAt time.Time) bool {
+	start, ok := StartTime(pid)
+	return ok && !start.After(recordedAt.Add(pidReuseSlack))
+}
+
 // killGroupIfOurs SIGKILLs the process group led by pgid, but only once the
 // pid is confirmed to be the process we recorded. Between recording and
 // reaping the number may have been recycled onto something unrelated, and
@@ -248,11 +255,7 @@ func killGroupIfOurs(pgid int, recordedAt time.Time) bool {
 	if !Alive(pgid) {
 		return false
 	}
-	start, ok := StartTime(pgid)
-	if !ok {
-		return false
-	}
-	if start.After(recordedAt.Add(pidReuseSlack)) {
+	if !IsRecorded(pgid, recordedAt) {
 		return false
 	}
 	return KillGroup(pgid)

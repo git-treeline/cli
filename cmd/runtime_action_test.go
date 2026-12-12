@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 )
 
 func TestTrackedRuntimeActionsUseExactOwnerWithoutFallback(t *testing.T) {
-	for _, kind := range []string{"stop", "restart", "shutdown", "lost reply", "owner changed", "wrong status", "reservation", "ack without receipt"} {
+	for _, kind := range []string{"stop", "restart", "shutdown", "lost reply", "owner dead", "restart of dead owner", "record lost", "wrong status", "reservation", "ack without receipt"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := context.Background()
 			e, intent, a, binding, owner := runtimeReleaseFixture(t)
@@ -19,6 +20,14 @@ func TestTrackedRuntimeActionsUseExactOwnerWithoutFallback(t *testing.T) {
 			action := kind
 			if kind != "stop" && kind != "restart" {
 				action = "shutdown"
+			}
+			if kind == "restart of dead owner" {
+				action = "restart"
+			}
+			if kind == "record lost" {
+				if err := os.Remove(a.Outcomes.Path); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if kind == "reservation" {
 				if _, _, err := e.Registry.PrepareRelease(intent); err != nil {
@@ -32,7 +41,7 @@ func TestTrackedRuntimeActionsUseExactOwnerWithoutFallback(t *testing.T) {
 					if actual != owner {
 						t.Fatal("wrong owner")
 					}
-					return kind != "owner changed"
+					return kind != "owner dead" && kind != "restart of dead owner"
 				},
 				status: func(_, generation string) (string, error) {
 					if generation != binding.Generation {
@@ -75,7 +84,11 @@ func TestTrackedRuntimeActionsUseExactOwnerWithoutFallback(t *testing.T) {
 				t.Fatal("tracked action used legacy fallback")
 			}
 			switch kind {
-			case "owner changed", "wrong status", "reservation":
+			case "owner dead", "record lost":
+				if err != nil || calls != 0 {
+					t.Fatal(err, calls)
+				}
+			case "restart of dead owner", "wrong status", "reservation":
 				if err == nil || calls != 0 {
 					t.Fatal(err, calls)
 				}

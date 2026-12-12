@@ -183,6 +183,40 @@ func TestExactBindingAndOwnerRequired(t *testing.T) {
 	}
 }
 
+func TestClearMakesRoomOnlyWhenEveryOwnerIsGone(t *testing.T) {
+	s, b, owner := fixture(t)
+	ctx := context.Background()
+	mustOwn(t, s, b, owner)
+	other := b
+	other.Generation, other.Allocation.Generation = uuid.NewString(), uuid.NewString()
+	other.Target.Path, other.Target.Directory.Ino = "/fixture/other", "8"
+	mustPrepare(t, s, other)
+	next := b
+	next.Generation = uuid.NewString()
+	living := errors.New("still running")
+	if err := s.Clear(ctx, next, func(Owner) error { return living }); !errors.Is(err, living) {
+		t.Fatal(err)
+	}
+	if _, err := s.Query(ctx, b); err != nil {
+		t.Fatal("refused clear dropped the record", err)
+	}
+	if err := s.Clear(ctx, next, func(got Owner) error {
+		if got != owner {
+			t.Fatal("asked about another owner")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Query(ctx, b); !errors.Is(err, ErrUnknown) {
+		t.Fatal("record kept", err)
+	}
+	if _, err := s.Query(ctx, other); err != nil {
+		t.Fatal("cleared another worktree", err)
+	}
+	mustPrepare(t, s, next)
+}
+
 func TestUncertainNeverReplays(t *testing.T) {
 	for _, state := range []State{Prepared, Owned, Stopping} {
 		t.Run(string(state), func(t *testing.T) {

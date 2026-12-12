@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -1319,4 +1320,77 @@ func TestSupervisor_ChildOutputRouting(t *testing.T) {
 		_, _ = Send(sock, "shutdown")
 		<-errCh
 	})
+}
+
+func TestSupervisor_ReplacesSocketOfDeadSupervisorWhosePIDWasReused(t *testing.T) {
+	sock := tmpSocket(t)
+	if err := EnsureSocketDir(sock); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.SetUnlinkOnClose(false)
+	if err := os.Chmod(sock, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteStateFile(PidPath(sock), []byte(strconv.Itoa(os.Getpid()))); err != nil {
+		t.Fatal(err)
+	}
+	sv := newTestSupervisor(t, "sleep 60", t.TempDir(), sock)
+	errCh := make(chan error, 1)
+	go func() { errCh <- sv.Run() }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if resp, err := Send(sock, "status"); err == nil && resp == "running" {
+			break
+		}
+		select {
+		case err := <-errCh:
+			t.Fatalf("stale socket refused: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("supervisor did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_, _ = Send(sock, "shutdown")
+	if err := <-errCh; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSurvivingChildIgnoresReusedGroupNumber(t *testing.T) {
+	sock := tmpSocket(t)
+	if err := EnsureSocketDir(sock); err != nil {
+		t.Fatal(err)
+	}
+	if got := SurvivingChild(sock); got != 0 {
+		t.Fatalf("without a record: %d", got)
+	}
+	child := exec.Command("sleep", "60")
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := child.Process.Pid
+	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+	if err := WriteStateFile(ChildPidPath(sock), []byte(strconv.Itoa(pid))); err != nil {
+		t.Fatal(err)
+	}
+	if got := SurvivingChild(sock); got != pid {
+		t.Fatalf("surviving group = %d, want %d", got, pid)
+	}
+	before := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(ChildPidPath(sock), before, before); err != nil {
+		t.Fatal(err)
+	}
+	if got := SurvivingChild(sock); got != 0 {
+		t.Fatalf("group that began after the record = %d", got)
+	}
 }
