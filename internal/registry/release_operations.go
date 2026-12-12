@@ -319,7 +319,7 @@ func validateReleaseStore(data RegistryData) error {
 				} else {
 					if o.RuntimeBinding != nil {
 						binding, err := AllocationRuntimeBinding(a)
-						if err != nil || binding != *o.RuntimeBinding {
+						if err != nil || !SameRuntimeBinding(binding, *o.RuntimeBinding) {
 							return fmt.Errorf("reserved runtime binding changed")
 						}
 					}
@@ -665,7 +665,7 @@ func (r *Registry) PrepareRelease(input ReleaseRequest) (ReleaseOperation, bool,
 				return fmt.Errorf("allocation generation changed")
 			}
 			binding, err := AllocationRuntimeBinding(a)
-			if err != nil || input.RuntimeBinding == nil || binding != *input.RuntimeBinding {
+			if err != nil || input.RuntimeBinding == nil || !SameRuntimeBinding(binding, *input.RuntimeBinding) {
 				return fmt.Errorf("runtime binding changed")
 			}
 		} else if a != nil {

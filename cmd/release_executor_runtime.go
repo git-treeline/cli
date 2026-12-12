@@ -58,7 +58,7 @@ func (a releaseRuntimeAdapter) Run(ctx context.Context, op registry.ReleaseOpera
 	if ctx.Err() != nil || !a.current(op) {
 		return blocked
 	}
-	if op.RuntimeBinding.Kind == "never_started" {
+	if op.RuntimeBinding.NoRuntime() {
 		return completed
 	}
 	record, ok := a.record(ctx, op)

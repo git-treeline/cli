@@ -71,7 +71,7 @@ func TestNewAllocateOnlyThenSetupRetainsFreshRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	retained, err := registry.AllocationRuntimeBinding(after)
-	if err != nil || retained != binding || registry.GetString(after, "allocation_generation") != generation {
+	if err != nil || !registry.SameRuntimeBinding(retained, binding) || registry.GetString(after, "allocation_generation") != generation {
 		t.Fatal("setup changed ownership", err)
 	}
 	tracked, err := hasTrackedRuntime(reg, target)

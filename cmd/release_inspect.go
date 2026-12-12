@@ -73,6 +73,11 @@ func newReleaseInspectCommand(registryPath string) *cobra.Command {
 			} else {
 				generation := registry.GetString(allocation, "allocation_generation")
 				binding, err := registry.AllocationRuntimeBinding(allocation)
+				if err == nil && binding.Kind == "unknown" {
+					// Say whether gtl adopt could record a binding. Advisory:
+					// adopt inspects again under its own lock before writing.
+					writeAdoptability(cmd.ErrOrStderr(), path, allocation)
+				}
 				if err != nil || binding.Kind == "unknown" || !publicReleaseUUID(generation) {
 					return releaseRefusal("runtime_binding_unavailable")
 				}

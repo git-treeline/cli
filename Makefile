@@ -13,7 +13,7 @@ test:
 	go test ./...
 
 test-e2e:
-	go test -tags e2e ./test/e2e/... -run TestWorktreeLifecycle -v
+	go test -tags e2e ./test/e2e/... -run 'TestWorktreeLifecycle|TestAdoptLegacyAllocation' -v
 
 vet:
 	go vet ./...

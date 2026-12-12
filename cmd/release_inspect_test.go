@@ -79,7 +79,7 @@ func TestReleaseInspectCapturesDeterministicSecretFreeIntentWithoutWrites(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.OperationID != id || first.Target != existing.Target || first.Allocation != existing.Allocation || first.RuntimeBinding == nil || *first.RuntimeBinding != *existing.RuntimeBinding || first.HooksDigest != plan.digest() || first.DatabaseConfigRevision != commandDatabaseRevision(t, existing.Target.Path) {
+	if first.OperationID != id || first.Target != existing.Target || first.Allocation != existing.Allocation || first.RuntimeBinding == nil || !registry.SameRuntimeBinding(*first.RuntimeBinding, *existing.RuntimeBinding) || first.HooksDigest != plan.digest() || first.DatabaseConfigRevision != commandDatabaseRevision(t, existing.Target.Path) {
 		t.Fatalf("wrong captured bindings: %+v", first)
 	}
 	if first.Policy != (registry.ReleasePolicy{DropDatabases: true}) {
@@ -135,8 +135,16 @@ func TestReleaseInspectRefusesUnknownLegacyCorruptionAndBadConfig(t *testing.T) 
 					t.Fatal(err)
 				}
 			}
+			stubAdoptionDeps(t, quietAdoptionDeps())
 			before, _ := os.ReadFile(e.Registry.Path)
-			_, _, err := executeReleaseInspect(t, e.Registry.Path, intent.Target.Path, "--operation-id", uuid.NewString())
+			_, _, stderr, err := executeReleaseInspectStderr(t, e.Registry.Path, intent.Target.Path, "--operation-id", uuid.NewString())
+			wantStderr := ""
+			if fixture == "legacy" || fixture == "unknown" {
+				wantStderr = "gtl: release refused: adoptable: "
+			}
+			if wantStderr == "" && stderr != "" || !strings.HasPrefix(stderr, wantStderr) {
+				t.Fatalf("wrong diagnostics %q", stderr)
+			}
 			want := "runtime_binding_unavailable"
 			if fixture == "corrupt" {
 				want = "registry_unavailable"

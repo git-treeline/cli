@@ -115,7 +115,7 @@ func TestRuntimeRegistrationIsLockedExactAndDurable(t *testing.T) {
 		t.Fatal(err)
 	}
 	binding, err := AllocationRuntimeBinding(allocation)
-	if err != nil || binding != (RuntimeBinding{Kind: "supervisor", Generation: generation}) {
+	if err != nil || !SameRuntimeBinding(binding, RuntimeBinding{Kind: "supervisor", Generation: generation}) {
 		t.Fatal("wrong registration", err)
 	}
 	reopened := New(reg.Path)
@@ -124,7 +124,7 @@ func TestRuntimeRegistrationIsLockedExactAndDurable(t *testing.T) {
 		t.Fatal(err)
 	}
 	actual, err := AllocationRuntimeBinding(retained)
-	if err != nil || actual != binding {
+	if err != nil || !SameRuntimeBinding(actual, binding) {
 		t.Fatal("interrupted start lost binding", err)
 	}
 	if _, err := reopened.RegisterRuntime(locks, request.Target, request.Allocation.Generation, fresh, uuid.NewString()); err == nil {
@@ -615,5 +615,112 @@ func TestEarlyRuntimeBindingsKeepCorruptStoresRejected(t *testing.T) {
 				t.Fatal("corrupt store rewritten")
 			}
 		})
+	}
+}
+
+func adoptionFixtureEvidence() AdoptionEvidence {
+	return AdoptionEvidence{ObservedAt: "2026-12-01T09:30:00Z", GTLVersion: "test", WorktreePresent: true, Checks: []AdoptionCheck{{Check: "tcp_port", Target: "3010", Result: "free"}}}
+}
+
+func TestAdoptLegacyRuntimeRecordsObservationNotFreshness(t *testing.T) {
+	reg, target, legacy := releaseRegistryFixture(t)
+	_, dir := lifecycleFixture(t)
+	evidence := adoptionFixtureEvidence()
+	if _, _, err := reg.AdoptLegacyRuntime(nil, target.Path, legacy, evidence); err == nil {
+		t.Fatal("unlocked adoption accepted")
+	}
+	locks := acquireForTest(t, dir, target.Path)
+	for name, invalid := range map[string]AdoptionEvidence{
+		"no checks":      {ObservedAt: evidence.ObservedAt, GTLVersion: "test"},
+		"no version":     {ObservedAt: evidence.ObservedAt, Checks: evidence.Checks},
+		"local time":     {ObservedAt: "2026-12-01T10:30:00+01:00", GTLVersion: "test", Checks: evidence.Checks},
+		"running result": {ObservedAt: evidence.ObservedAt, GTLVersion: "test", Checks: []AdoptionCheck{{Check: "tcp_port", Target: "3010", Result: "listening"}}},
+		"unknown check":  {ObservedAt: evidence.ObservedAt, GTLVersion: "test", Checks: []AdoptionCheck{{Check: "guess", Target: "x", Result: "absent"}}},
+		"untargeted":     {ObservedAt: evidence.ObservedAt, GTLVersion: "test", Checks: []AdoptionCheck{{Check: "tcp_port", Result: "free"}}},
+	} {
+		if _, _, err := reg.AdoptLegacyRuntime(locks, target.Path, legacy, invalid); err == nil {
+			t.Fatalf("%s: invalid evidence accepted", name)
+		}
+	}
+	changed := Allocation{}
+	for k, v := range legacy {
+		changed[k] = v
+	}
+	changed["port"] = float64(3999)
+	if _, _, err := reg.AdoptLegacyRuntime(locks, target.Path, changed, evidence); err == nil {
+		t.Fatal("adoption of a changed allocation accepted")
+	}
+	binding, wrote, err := reg.AdoptLegacyRuntime(locks, target.Path, legacy, evidence)
+	if err != nil || !wrote || !SameRuntimeBinding(binding, RuntimeBinding{Kind: "adopted_quiescent", Evidence: evidence}) {
+		t.Fatalf("adoption: %+v %v", binding, err)
+	}
+	reopened := New(reg.Path)
+	stored, err := reopened.FindForRelease(target.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, err := AllocationRuntimeBinding(stored)
+	if err != nil || actual.Kind != "adopted_quiescent" || !SameRuntimeBinding(actual, binding) {
+		t.Fatalf("stored binding: %+v %v", actual, err)
+	}
+	before, _ := os.ReadFile(reg.Path)
+	again, wrote, err := reopened.AdoptLegacyRuntime(locks, target.Path, stored, adoptionFixtureEvidence())
+	after, _ := os.ReadFile(reg.Path)
+	if err != nil || wrote || !SameRuntimeBinding(again, binding) || !bytes.Equal(before, after) {
+		t.Fatal("repeat adoption rewrote evidence", err)
+	}
+
+	request := ReleaseRequest{OperationID: uuid.NewString(), Target: target, Allocation: AllocationRef{Kind: "allocated", Generation: GetString(stored, "allocation_generation")}, HooksDigest: strings.Repeat("a", 64), RuntimeBinding: &RuntimeBinding{Kind: "never_started"}}
+	if _, _, err := reopened.PrepareRelease(request); err == nil {
+		t.Fatal("adopted allocation released as never_started")
+	}
+	forged := binding
+	forged.Evidence.ObservedAt = "2026-12-02T09:30:00Z"
+	request.RuntimeBinding = &forged
+	if _, _, err := reopened.PrepareRelease(request); err == nil {
+		t.Fatal("release accepted different adoption evidence")
+	}
+	request.RuntimeBinding = &binding
+	if _, _, err := reopened.PrepareRelease(request); err != nil {
+		t.Fatal("adopted allocation not releasable", err)
+	}
+	if _, _, err := reopened.AdoptLegacyRuntime(locks, target.Path, stored, evidence); err == nil {
+		t.Fatal("reserved target adopted")
+	}
+}
+
+func TestAdoptLegacyRuntimeRefusesTrackedOwnership(t *testing.T) {
+	reg, request := enrolledRequest(t)
+	_, dir := lifecycleFixture(t)
+	locks := acquireForTest(t, dir, request.Target.Path)
+	if _, err := reg.RegisterRuntime(locks, request.Target, request.Allocation.Generation, *request.RuntimeBinding, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := reg.FindForRelease(request.Target.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := reg.AdoptLegacyRuntime(locks, request.Target.Path, stored, adoptionFixtureEvidence()); err == nil {
+		t.Fatal("supervisor ownership replaced by adoption")
+	}
+}
+
+func TestAdoptedBindingValidation(t *testing.T) {
+	evidence := adoptionFixtureEvidence()
+	if _, err := AllocationRuntimeBinding(Allocation{"runtime_binding": map[string]any{"kind": "adopted_quiescent", "evidence": evidence}}); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]any{
+		"never_started with evidence": map[string]any{"kind": "never_started", "evidence": evidence},
+		"adopted without evidence":    map[string]any{"kind": "adopted_quiescent"},
+		"adopted with generation":     map[string]any{"kind": "adopted_quiescent", "generation": uuid.NewString(), "evidence": evidence},
+		"unknown evidence field":      map[string]any{"kind": "adopted_quiescent", "evidence": map[string]any{"observed_at": evidence.ObservedAt, "gtl_version": "test", "worktree_present": true, "checks": evidence.Checks, "extra": 1}},
+	} {
+		if _, err := AllocationRuntimeBinding(Allocation{"runtime_binding": value}); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+	if raw, _ := json.Marshal(RuntimeBinding{Kind: "never_started"}); string(raw) != `{"kind":"never_started"}` {
+		t.Fatalf("existing bindings changed shape: %s", raw)
 	}
 }

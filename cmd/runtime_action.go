@@ -84,7 +84,7 @@ func runTrackedRuntimeActionWith(ctx context.Context, dir, action string, effect
 	if err != nil {
 		return true, err
 	}
-	if binding.Kind == "never_started" && (action == "stop" || action == "shutdown") {
+	if binding.NoRuntime() && (action == "stop" || action == "shutdown") {
 		return true, nil
 	}
 	if binding.Kind != "supervisor" {
