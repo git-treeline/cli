@@ -309,15 +309,18 @@ and `archived`:
 
 - Uncommitted changes, new files that are not ignored, an interrupted rebase or
   merge, changes or unpushed commits in a submodule, and commits no branch, tag or
-  remote reaches are never deleted. The answer is `refused` with
-  `uncommitted_changes` or `unreachable_commits`, and nothing has been touched.
+  remote reaches are never deleted. Clones kept in an ignored folder count too:
+  changes in them, and commits and stashes they never pushed. The answer is
+  `refused` with `uncommitted_changes` or `unreachable_commits`, and nothing has
+  been touched.
   `work` lists what was found with a `fingerprint` of its content.
 - `--discard FINGERPRINT` deletes exactly that work. If anything has changed since,
   the answer is `work_changed` with a new fingerprint.
 - `--check` only answers: `ready`, or what would be refused.
-- A locked worktree, a primary clone, a worktree on a disk that is not mounted and
-  one that cannot be checked are refused. Failed hooks, databases and hosts entries
-  are `warnings`.
+- A locked worktree, a primary clone, a worktree with another worktree inside it
+  (of any repository, also in an ignored folder), a worktree on a disk that is not
+  mounted and one that cannot be checked are refused. Failed hooks, databases and
+  hosts entries are `warnings`.
 
 Before it is deleted the folder is moved to a hidden name beside its place and
 checked once more, so a program that uses its path can no longer write to it. If
