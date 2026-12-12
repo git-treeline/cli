@@ -3,6 +3,7 @@ package format
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -256,5 +257,21 @@ func TestCheckedDatabaseCleanupPreflightHasNoEffects(t *testing.T) {
 	attempted, err := DropDatabasesChecked(context.Background(), root, snapshot, nil, check)
 	if err != nil || attempted || len(drop.drops) != 0 {
 		t.Fatal(attempted, err, drop.drops)
+	}
+}
+
+func TestCheckedDatabaseCleanupIgnoresUnrelatedServerDatabases(t *testing.T) {
+	root, revision, snapshot := checkedCleanupFixture(t, "postgresql")
+	names := []string{"app", "app_test", "app_test_1", "app_test-old", "app_test_1-old", "other-project", "Über db"}
+	for i := range 5000 {
+		names = append(names, fmt.Sprintf("other_%d", i))
+	}
+	drop := &checkedDropFake{}
+	adapter := &checkedListFake{drop, func() ([]string, error) { return names, nil }}
+	if attempted, err := DropDatabasesChecked(context.Background(), root, snapshot, nil, checkedOptions(revision, adapter)); err != nil || !attempted {
+		t.Fatalf("attempted=%v err=%v", attempted, err)
+	}
+	if want := []string{"app", "app_test", "app_test_1"}; !reflect.DeepEqual(drop.drops, want) {
+		t.Fatalf("drops=%v want %v", drop.drops, want)
 	}
 }
