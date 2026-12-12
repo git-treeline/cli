@@ -155,6 +155,33 @@ func TestReleaseInspectRefusesUnknownLegacyCorruptionAndBadConfig(t *testing.T) 
 	}
 }
 
+// Hosts read an inspect refusal from this form: no stdout, exit 1, and stderr
+// ending in the error line "Error: <code>". Reason lines may precede it.
+func TestReleaseInspectRefusalOutputForm(t *testing.T) {
+	e, intent := releaseExecutorFixture(t)
+	raw, err := os.ReadFile(e.Registry.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data registry.RegistryData
+	if err := json.Unmarshal(raw, &data); err != nil {
+		t.Fatal(err)
+	}
+	data.Allocations[0]["runtime_binding"] = registry.RuntimeBinding{Kind: "unknown"}
+	raw, _ = json.Marshal(data)
+	if err := os.WriteFile(e.Registry.Path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, output, stderr, err := executeReleaseInspectStderr(t, e.Registry.Path, intent.Target.Path, "--operation-id", uuid.NewString())
+	if err == nil || len(output) != 0 || stderr != "" {
+		t.Fatalf("want a refusal with no output, got err=%v stdout=%q stderr=%q", err, output, stderr)
+	}
+	printed := captureStderr(t, func() { formatCliError(err) })
+	if got := ansiEscapeRE.ReplaceAllString(printed, ""); got != "Error: runtime_binding_unavailable\n" {
+		t.Fatalf("refusal printed %q", got)
+	}
+}
+
 func TestReleaseInspectReservedAndExistingOperationRequireResume(t *testing.T) {
 	e, initial := releaseExecutorFixture(t)
 	intent, _, err := executeReleaseInspect(t, e.Registry.Path, initial.Target.Path, "--operation-id", initial.OperationID)
