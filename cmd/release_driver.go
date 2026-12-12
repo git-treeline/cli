@@ -264,7 +264,7 @@ func (d *releaseDriver) preflight(ctx context.Context, op registry.ReleaseOperat
 			return blocked, reasonUnconfigured
 		}
 	}
-	if remainingReleasePhase(op, registry.PhaseSupervisor) && op.RuntimeBinding.Kind != "never_started" {
+	if remainingReleasePhase(op, registry.PhaseSupervisor) && !op.RuntimeBinding.NoRuntime() {
 		a := d.runtimeFor(op)
 		record, ok := a.record(ctx, op)
 		if !ok || record.Owner == nil {

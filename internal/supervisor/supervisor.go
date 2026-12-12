@@ -114,6 +114,13 @@ func ShutdownLegacy(worktreePath string) error {
 	return nil
 }
 
+// LegacySocketPaths returns every pre-private-directory socket path a
+// supervisor for worktreePath may have used. Like LegacySocketPath it is only
+// for detecting a previously started supervisor.
+func LegacySocketPaths(worktreePath string) []string {
+	return legacySocketPaths(worktreePath)
+}
+
 func legacySocketPaths(worktreePath string) []string {
 	if appManagedDevNamespace() {
 		return nil

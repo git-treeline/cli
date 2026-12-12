@@ -66,6 +66,11 @@ type Allocation map[string]any
 // retain schema 3; schema 4 enrollment is explicit and never adopts a runtime.
 const currentVersion = 4
 
+// adoptedVersion is written only while the registry holds an
+// adopted_quiescent binding, which no schema-4 reader can represent. A
+// registry without one stays on schema 4, so older CLIs keep writing it.
+const adoptedVersion = 5
+
 // RepoRef identifies one endpoint of a relationship by durable coordinates:
 // the GitHub remote identity (owner/name) plus a branch. It deliberately does
 // NOT include a worktree path — paths are unstable across archive/recreate, so
@@ -230,7 +235,7 @@ func (r *Registry) readReleaseStore() (RegistryData, error) {
 	}
 	if version, present := envelope["version"]; present {
 		var declared int
-		if err := json.Unmarshal(version, &declared); err != nil || declared < 1 || declared > currentVersion {
+		if err := json.Unmarshal(version, &declared); err != nil || declared < 1 || declared > adoptedVersion {
 			return RegistryData{}, fmt.Errorf("unsupported release registry version")
 		}
 	}
@@ -988,6 +993,7 @@ func (r *Registry) registryTransaction(fn func(data *RegistryData) error, releas
 		preserveGenerations(before, &data)
 	}
 	upgradeEnrollments(&data)
+	settleAdoptedVersion(&data)
 	if err := validateReleaseStore(data); err != nil {
 		return err
 	}
@@ -1009,7 +1015,7 @@ func (r *Registry) load() (RegistryData, error) {
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return RegistryData{}, fmt.Errorf("registry is corrupt (%s): %w — fix or delete the file", r.Path, err)
 	}
-	if data.Version == 3 || data.Version == 4 {
+	if data.Version >= 3 && data.Version <= adoptedVersion {
 		if err := validateReleaseStore(data); err != nil {
 			return RegistryData{}, err
 		}
@@ -1043,8 +1049,8 @@ func (r *Registry) save(data RegistryData) error {
 	// A newer gtl build may have added top-level fields this struct doesn't
 	// know about. Writing here would silently drop them, so refuse instead —
 	// reads stay permissive (load never errors on this), only writes bail.
-	if data.Version > currentVersion {
-		return fmt.Errorf("%s was written by a newer version of gtl (schema v%d, this build supports up to v%d) — upgrade gtl before making changes", r.Path, data.Version, currentVersion)
+	if data.Version > adoptedVersion {
+		return fmt.Errorf("%s was written by a newer version of gtl (schema v%d, this build supports up to v%d) — upgrade gtl before making changes", r.Path, data.Version, adoptedVersion)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(r.Path), platform.DirMode); err != nil {

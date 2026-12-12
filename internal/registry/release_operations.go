@@ -204,7 +204,7 @@ func validateReleaseStore(data RegistryData) error {
 		}
 		return nil
 	}
-	if (data.Version != 3 && data.Version != 4) || len(data.ReleaseOperations) > maxReleaseOperations {
+	if data.Version > adoptedVersion || len(data.ReleaseOperations) > maxReleaseOperations || data.Version != adoptedVersion && holdsAdoptedBinding(data) {
 		return fmt.Errorf("unsupported release store or capacity")
 	}
 	generations := map[string]bool{}
@@ -214,7 +214,7 @@ func validateReleaseStore(data RegistryData) error {
 			return fmt.Errorf("invalid enrollment generation")
 		}
 		generations[g] = true
-		if data.Version == 4 {
+		if data.Version >= 4 {
 			if _, present := a["runtime_binding"]; !present {
 				return fmt.Errorf("missing runtime binding")
 			}
@@ -319,7 +319,7 @@ func validateReleaseStore(data RegistryData) error {
 				} else {
 					if o.RuntimeBinding != nil {
 						binding, err := AllocationRuntimeBinding(a)
-						if err != nil || binding != *o.RuntimeBinding {
+						if err != nil || !SameRuntimeBinding(binding, *o.RuntimeBinding) {
 							return fmt.Errorf("reserved runtime binding changed")
 						}
 					}
@@ -416,6 +416,35 @@ func discardEarlyEnrollments(d *RegistryData) {
 	}
 }
 
+// holdsAdoptedBinding reports whether any allocation or retained release
+// operation carries adopted_quiescent, which only schema 5 may hold.
+func holdsAdoptedBinding(d RegistryData) bool {
+	for _, a := range d.Allocations {
+		if binding, err := AllocationRuntimeBinding(a); err == nil && binding.Kind == "adopted_quiescent" {
+			return true
+		}
+	}
+	for _, o := range d.ReleaseOperations {
+		if o.RuntimeBinding != nil && o.RuntimeBinding.Kind == "adopted_quiescent" {
+			return true
+		}
+	}
+	return false
+}
+
+// settleAdoptedVersion writes schema 5 exactly while an adopted binding is
+// held, and schema 4 again once none is, so older CLIs regain write access.
+func settleAdoptedVersion(d *RegistryData) {
+	if d.Version < 4 {
+		return
+	}
+	if holdsAdoptedBinding(*d) {
+		d.Version = adoptedVersion
+	} else {
+		d.Version = 4
+	}
+}
+
 func upgradeEnrollments(d *RegistryData) {
 	for _, a := range d.Allocations {
 		if GetString(a, "allocation_generation") == "" {
@@ -425,7 +454,7 @@ func upgradeEnrollments(d *RegistryData) {
 	if d.Version < 3 {
 		d.Version = 3
 	}
-	if d.Version == 4 {
+	if d.Version >= 4 {
 		for _, a := range d.Allocations {
 			if _, present := a["runtime_binding"]; !present {
 				a["runtime_binding"] = RuntimeBinding{Kind: "unknown"}
@@ -618,7 +647,7 @@ func (r *Registry) EnrollAllocation(target TargetIdentity, expected Allocation) 
 		if a == nil || !sameJSON(a, expected) {
 			return fmt.Errorf("enrollment snapshot changed")
 		}
-		d.Version = 4
+		d.Version = max(d.Version, 4)
 		upgradeEnrollments(d)
 		result = allocationAt(*d, target.Path)
 		return nil
@@ -632,7 +661,7 @@ func (r *Registry) PrepareRelease(input ReleaseRequest) (ReleaseOperation, bool,
 	var result ReleaseOperation
 	existing := false
 	err := r.registryTransaction(func(d *RegistryData) error {
-		if d.Version != 4 || !validRequest(input) {
+		if d.Version < 4 || !validRequest(input) {
 			return fmt.Errorf("invalid release request")
 		}
 		for _, o := range d.ReleaseOperations {
@@ -665,7 +694,7 @@ func (r *Registry) PrepareRelease(input ReleaseRequest) (ReleaseOperation, bool,
 				return fmt.Errorf("allocation generation changed")
 			}
 			binding, err := AllocationRuntimeBinding(a)
-			if err != nil || input.RuntimeBinding == nil || binding != *input.RuntimeBinding {
+			if err != nil || input.RuntimeBinding == nil || !SameRuntimeBinding(binding, *input.RuntimeBinding) {
 				return fmt.Errorf("runtime binding changed")
 			}
 		} else if a != nil {

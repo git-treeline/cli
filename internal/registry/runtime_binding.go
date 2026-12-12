@@ -15,13 +15,76 @@ import (
 
 // RuntimeBinding identifies the exact runtime whose completion release needs.
 // Unknown is deliberately different from a fresh, never-started enrollment.
+// adopted_quiescent is different from both: it certifies only that, when a
+// legacy allocation was inspected, nothing of its runtime was found running,
+// and Evidence records what was checked. It is not a claim about history.
 type RuntimeBinding struct {
-	Kind       string `json:"kind"`
-	Generation string `json:"generation,omitempty"`
+	Kind       string           `json:"kind"`
+	Generation string           `json:"generation,omitempty"`
+	Evidence   AdoptionEvidence `json:"evidence,omitzero"`
+}
+
+// AdoptionEvidence records the inspection that adopted a legacy allocation.
+type AdoptionEvidence struct {
+	ObservedAt      string          `json:"observed_at"`
+	GTLVersion      string          `json:"gtl_version"`
+	WorktreePresent bool            `json:"worktree_present"`
+	Checks          []AdoptionCheck `json:"checks"`
+}
+
+// AdoptionCheck is one observation made during adoption. Only results that
+// show nothing running can be recorded; any other result refuses adoption.
+type AdoptionCheck struct {
+	Check  string `json:"check"`
+	Target string `json:"target"`
+	Result string `json:"result"`
+}
+
+const maxAdoptionChecks = 256
+
+var adoptionCheckResults = map[string][]string{
+	"supervisor_socket":        {"absent", "stale"},
+	"legacy_supervisor_socket": {"absent", "stale"},
+	"supervisor_pid":           {"absent", "not_running"},
+	"supervisor_child_pid":     {"absent", "not_running"},
+	"tcp_port":                 {"free", "free_loopback"},
+	"server_pid":               {"absent", "not_running"},
+}
+
+func (e AdoptionEvidence) zero() bool {
+	return e.ObservedAt == "" && e.GTLVersion == "" && !e.WorktreePresent && e.Checks == nil
+}
+
+func validAdoptionEvidence(e AdoptionEvidence) bool {
+	observed, err := time.Parse(time.RFC3339, e.ObservedAt)
+	if err != nil || observed.UTC().Format(time.RFC3339) != e.ObservedAt || e.GTLVersion == "" || !boundedText(e.GTLVersion, 128) || len(e.Checks) == 0 || len(e.Checks) > maxAdoptionChecks {
+		return false
+	}
+	for _, check := range e.Checks {
+		if check.Target == "" || !boundedText(check.Target, 4096) || !slices.Contains(adoptionCheckResults[check.Check], check.Result) {
+			return false
+		}
+	}
+	return true
 }
 
 func validRuntimeBinding(binding RuntimeBinding) bool {
-	return (binding.Kind == "never_started" || binding.Kind == "unknown") && binding.Generation == "" || binding.Kind == "supervisor" && canonicalUUID(binding.Generation)
+	if binding.Kind == "adopted_quiescent" {
+		return binding.Generation == "" && validAdoptionEvidence(binding.Evidence)
+	}
+	return binding.Evidence.zero() && ((binding.Kind == "never_started" || binding.Kind == "unknown") && binding.Generation == "" || binding.Kind == "supervisor" && canonicalUUID(binding.Generation))
+}
+
+// NoRuntime reports a binding under which release has no runtime to stop:
+// a fresh enrollment that never started, or a legacy allocation adopted after
+// an inspection found nothing running. Every other release check still applies.
+func (b RuntimeBinding) NoRuntime() bool {
+	return b.Kind == "never_started" || b.Kind == "adopted_quiescent"
+}
+
+// SameRuntimeBinding compares bindings including adoption evidence.
+func SameRuntimeBinding(a, b RuntimeBinding) bool {
+	return reflect.DeepEqual(a, b)
 }
 
 // AllocationRuntimeBinding never infers freshness from legacy absence.
@@ -123,7 +186,7 @@ func (r *Registry) EnrollFreshAllocationTx(locks *LifecycleLocks, target TargetI
 			allocation["runtime_binding"] = RuntimeBinding{Kind: "never_started"}
 			// Fresh creation does not adopt existing runtimes. Preserve legacy
 			// allocations with unknown ownership in the same atomic transaction.
-			data.Version = 4
+			data.Version = max(data.Version, 4)
 			upgradeEnrollments(data)
 			data.Allocations = append(data.Allocations, allocation)
 			result = allocation
@@ -145,7 +208,7 @@ func (r *Registry) RegisterRuntime(locks *LifecycleLocks, target TargetIdentity,
 	var result Allocation
 	err := withRuntimeTargetLock(locks, target, func() error {
 		return r.registryTransaction(func(data *RegistryData) error {
-			if data.Version != 4 || !canonicalUUID(allocationGeneration) || !validRuntimeBinding(expected) || expected.Kind == "unknown" || !canonicalUUID(generation) {
+			if data.Version < 4 || !canonicalUUID(allocationGeneration) || !validRuntimeBinding(expected) || expected.Kind == "unknown" || !canonicalUUID(generation) {
 				return fmt.Errorf("invalid runtime registration")
 			}
 			if err := verifyTarget(target, false); err != nil {
@@ -160,7 +223,7 @@ func (r *Registry) RegisterRuntime(locks *LifecycleLocks, target TargetIdentity,
 			}
 			binding, err := AllocationRuntimeBinding(allocation)
 			next := RuntimeBinding{Kind: "supervisor", Generation: generation}
-			if err != nil || binding != expected && binding != next {
+			if err != nil || !SameRuntimeBinding(binding, expected) && !SameRuntimeBinding(binding, next) {
 				return fmt.Errorf("runtime predecessor changed")
 			}
 			allocation["runtime_binding"] = next
@@ -172,6 +235,57 @@ func (r *Registry) RegisterRuntime(locks *LifecycleLocks, target TargetIdentity,
 		return nil, err
 	}
 	return result, nil
+}
+
+// AdoptLegacyRuntime records adopted_quiescent for an allocation whose runtime
+// ownership is unknown. It never writes never_started: the caller observed that
+// nothing was running, which says nothing about whether it ever ran. The caller
+// must hold the target's lifecycle lock across its inspection and this call, and
+// expected is the allocation it inspected; any change since refuses, so ports
+// added after the inspection cannot be adopted unchecked. The directory need not
+// exist. A binding that already needs no stop is returned unchanged with false;
+// a supervisor binding is refused, since its runtime is known.
+func (r *Registry) AdoptLegacyRuntime(locks *LifecycleLocks, path string, expected Allocation, evidence AdoptionEvidence) (RuntimeBinding, bool, error) {
+	adopted := RuntimeBinding{Kind: "adopted_quiescent", Evidence: evidence}
+	if !validRuntimeBinding(adopted) {
+		return RuntimeBinding{}, false, fmt.Errorf("invalid adoption evidence")
+	}
+	var result RuntimeBinding
+	changed := false
+	err := withRuntimeTargetLock(locks, TargetIdentity{Path: path}, func() error {
+		return r.registryTransaction(func(data *RegistryData) error {
+			if err := reservationFor(data, path); err != nil {
+				return err
+			}
+			allocation := allocationAt(*data, path)
+			if allocation == nil {
+				return fmt.Errorf("adoption target is not allocated")
+			}
+			binding, err := AllocationRuntimeBinding(allocation)
+			if err != nil {
+				return err
+			}
+			if binding.NoRuntime() {
+				result = binding
+				return nil
+			}
+			if binding.Kind != "unknown" {
+				return fmt.Errorf("runtime ownership is not legacy")
+			}
+			if !sameJSON(allocation, expected) {
+				return fmt.Errorf("adoption target changed")
+			}
+			data.Version = max(data.Version, 4)
+			upgradeEnrollments(data)
+			allocation["runtime_binding"] = adopted
+			result, changed = adopted, true
+			return nil
+		}, true)
+	})
+	if err != nil {
+		return RuntimeBinding{}, false, err
+	}
+	return result, changed, nil
 }
 
 // CaptureReleaseTarget captures the canonical directory and Git-common identity

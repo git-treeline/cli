@@ -335,6 +335,30 @@ opting those allocations into tracked runtime ownership. Do not run an older CLI
 against a registry enrolled in tracked execution: older release commands can run
 hooks or database cleanup before detecting an unsupported registry version.
 
+`gtl adopt PATH` brings a legacy allocation into tracked execution. It inspects,
+under the worktree's lifecycle lock, the supervisor socket and pid files (both
+the current `/tmp/gtl-<uid>/` layout and the older shared `/tmp/gtl-<hash>.sock`),
+every allocated TCP port, and the worktree's `tmp/pids/server.pid`. If nothing
+is running it records the binding `adopted_quiescent` with its evidence:
+`observed_at`, `gtl_version`, `worktree_present` and each check's target and
+result. It never records `never_started`. It refuses, writing nothing, with
+`supervisor_socket_live`, `legacy_supervisor_socket_live`, `supervisor_pid_live`,
+`port_listening`, `server_pid_live`, or `inspection_incomplete` when a check
+cannot be settled. A missing worktree directory does not refuse. Adopting an
+adopted or never-started allocation changes nothing; a supervisor-tracked one
+is refused with `runtime_binding_not_legacy`. `--json` prints `schema`,
+`outcome` (`adopted`, `unchanged` or `refused`), `reason` and the binding.
+Checked release treats `adopted_quiescent` like `never_started`: there is no
+supervisor to stop, and every other check and cleanup still runs. When
+`gtl release inspect` refuses with `runtime_binding_unavailable` for a legacy
+allocation, it adds `gtl: release refused: adoptable: ...` to stderr, or the
+adoption refusal reason. Once adopted, `gtl start` uses tracked ownership too.
+While any allocation or retained release operation holds `adopted_quiescent`,
+the registry is written as schema 5; otherwise it stays on schema 4. A gtl
+from before adoption can still list allocations from a schema-5 registry, but
+`status` and every command that changes the registry refuse with
+`unsupported release registry version` until it is upgraded.
+
 App-managed development hosts (`TREELINE_MANAGED=app` and
 `TREELINE_CHANNEL=dev`) support a bounded fixture lifecycle using the canonical
 `GTL_HOME=$HOME/.treeline-dev/gtl`. Existing state directories must be owned by
@@ -1055,6 +1079,7 @@ gtl db name --json         # {"database": "myapp_feature_xyz"}
 | `gtl setup [PATH]` | `--main-repo` `--dry-run` `--complete-allocation <generation>` | Allocate resources and configure a worktree (idempotent) |
 | `gtl provision [PATH]` | `--dry-run` | Make a host meet a repo's declared prerequisites (apt/services/runtimes/template DB) before setup (idempotent) |
 | `gtl release [PATH]` | `--drop-db` `--remove-worktree` `--project` `--all` `--force`/`-f` `--dry-run` | Free allocated resources (confirms before releasing unless `--force`) |
+| `gtl adopt <PATH>` | `--json` | Record that nothing runs for a legacy allocation so checked release can release it |
 | `gtl port` | `--json` | Print the allocated port for the current worktree |
 | `gtl refresh` | `--dry-run` `--force`/`-f` | Re-allocate all worktrees with current reservations; restarts supervised servers |
 | `gtl doctor` | `--json` `--fix` `--read-only` | Check config, allocation, runtime, and diagnostics |

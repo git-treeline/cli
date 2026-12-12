@@ -4,6 +4,7 @@
 package process
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os/exec"
@@ -34,6 +35,25 @@ func ListenersOnPort(port int) []Listener {
 		return nil
 	}
 	return parseLsofListeners(out)
+}
+
+// LookupListeners is ListenersOnPort for callers that must tell "nothing is
+// listening" apart from "lsof could not answer": ok is false when lsof is
+// unavailable or failed. lsof exits 1 with no output when nothing matches.
+func LookupListeners(port int) ([]Listener, bool) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		return nil, false
+	}
+	out, err := exec.Command("lsof", "-i", fmt.Sprintf("TCP:%d", port),
+		"-sTCP:LISTEN", "-n", "-P", "-F", "cn").Output()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && len(out) == 0 {
+		return nil, true
+	}
+	if err != nil {
+		return nil, false
+	}
+	return parseLsofListeners(out), true
 }
 
 // parseLsofListeners turns `lsof -F cn` output into one Listener per process.
