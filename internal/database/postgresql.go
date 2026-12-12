@@ -2,6 +2,8 @@ package database
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/git-treeline/cli/internal/platform"
 )
@@ -182,6 +185,49 @@ func (pg *PostgreSQL) Drop(target string) error {
 		return fmt.Errorf("invalid database identifier: %q", target)
 	}
 	return pg.runSilent("dropdb", "--if-exists", target)
+}
+
+// ForArchive returns an adapter that can run with nobody watching: it never
+// asks for a password, and gives up on a server that does not answer.
+func ForArchive(ctx context.Context, connArgs []string) *PostgreSQL {
+	pg := &PostgreSQL{ConnArgs: append([]string{"-w"}, connArgs...)}
+	run := func(name string, args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, pgTool(name), args...)
+		cmd.Env = append(os.Environ(), "PGCONNECT_TIMEOUT=10")
+		cmd.WaitDelay = time.Second
+		out, err := cmd.Output()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+			err = errors.New(strings.TrimSpace(string(exit.Stderr)))
+		}
+		return out, err
+	}
+	pg.execOutput = run
+	pg.execRun = func(name string, args ...string) error {
+		_, err := run(name, args...)
+		return err
+	}
+	return pg
+}
+
+// DropClosingConnections drops a database that other programs may have open. It
+// accepts any name a registration can hold, such as one with a hyphen, because
+// the name is only ever passed as an argument or a quoted literal.
+func (pg *PostgreSQL) DropClosingConnections(target string) error {
+	if target == "" || strings.ContainsRune(target, 0) || target == "postgres" || target == "template0" || target == "template1" {
+		return fmt.Errorf("refusing to drop database %q", target)
+	}
+	if pg.runSilent("dropdb", "--if-exists", "--force", "--", target) == nil {
+		return nil
+	}
+	// PostgreSQL before 13 has no --force.
+	_ = pg.runSilent("psql", "-d", "postgres", "-c", fmt.Sprintf(
+		"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '%s' AND pid <> pg_backend_pid();",
+		strings.ReplaceAll(target, "'", "''"),
+	))
+	return pg.runSilent("dropdb", "--if-exists", "--", target)
 }
 
 func (pg *PostgreSQL) Rename(oldName, newName string) error {

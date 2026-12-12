@@ -263,6 +263,56 @@ func DropSingleDB(alloc Allocation, worktreePath string, keep map[string]bool) e
 	return DropDatabases([]Allocation{a}, keep)
 }
 
+// DropFailure names a database that was left behind and why.
+type DropFailure struct{ Database, Reason string }
+
+// DropArchivedDatabases drops the databases of a worktree whose folder is
+// already gone, closing their connections, and returns the ones left behind.
+// settings is the worktree's config, or nil when it is unknown: without it
+// neither the server nor the template to keep is known, so nothing is dropped.
+func DropArchivedDatabases(ctx context.Context, alloc Allocation, settings *config.ProjectConfig, keep map[string]bool) []DropFailure {
+	names := registry.ExtractDatabases(registry.Allocation(alloc))
+	var failed []DropFailure
+	leave := func(reason string) []DropFailure {
+		for _, name := range names {
+			failed = append(failed, DropFailure{name, reason})
+		}
+		return failed
+	}
+	adapterName := GetStr(alloc, "database_adapter")
+	switch {
+	case len(names) == 0:
+		return nil
+	case adapterName == "sqlite":
+		// The files were in the folder. Others are not the worktree's own.
+		for _, name := range names {
+			if !filepath.IsLocal(name) {
+				failed = append(failed, DropFailure{name, "it is outside the worktree"})
+			}
+		}
+		return failed
+	case adapterName != "" && adapterName != "postgresql":
+		return leave("its adapter is not supported")
+	case settings == nil:
+		return leave("the worktree's settings are gone, so its server is not known")
+	case settings.LoadError() != nil:
+		return leave("the worktree's settings cannot be read, so its server is not known")
+	}
+	adapter := database.ForArchive(ctx, settings.DatabaseConnArgs())
+	listed, haveList := listDatabasesOnce(adapter, names)
+	for i, name := range names {
+		for _, target := range shardTargets(name, i > 0, listed, haveList, keep) {
+			if keepAsTemplate(settings, GetStr(alloc, "worktree"), target, adapterName, alloc["main_worktree"] == true, i == 0) {
+				continue
+			}
+			if err := adapter.DropClosingConnections(target); err != nil {
+				failed = append(failed, DropFailure{target, err.Error()})
+			}
+		}
+	}
+	return failed
+}
+
 var ErrDatabaseCleanupConfig = errors.New("database_cleanup_config_changed")
 var ErrDatabaseCleanupPlan = errors.New("database_cleanup_plan_unavailable")
 var ErrDatabaseCleanupEffect = errors.New("database_cleanup_effect_unknown")
