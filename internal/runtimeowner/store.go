@@ -79,7 +79,7 @@ type envelope struct {
 }
 
 // Store uses a private supervisor state directory (a direct child of /tmp).
-// There is deliberately no eviction or adoption of older runtime state.
+// It is lost with a restart, so a missing record says nothing about a runtime.
 type Store struct {
 	Path    string
 	syncDir func(string) error
@@ -105,6 +105,30 @@ func (s *Store) Prepare(ctx context.Context, binding Binding) (Record, error) {
 		*records = append(*records, r)
 		return r, true, nil
 	})
+}
+
+// Clear drops what earlier runtimes of the binding's worktree left behind, so
+// that Prepare can retain the new one. The caller has established that nothing
+// runs there; gone is asked once more about the owner of every unfinished one.
+func (s *Store) Clear(ctx context.Context, binding Binding, gone func(Owner) error) error {
+	_, err := s.transaction(ctx, binding, true, func(records *[]Record, _ int) (Record, bool, error) {
+		kept := []Record{}
+		for _, r := range *records {
+			if r.Target.Path != binding.Target.Path && r.Target.Directory != binding.Target.Directory && r.Allocation != binding.Allocation {
+				kept = append(kept, r)
+				continue
+			}
+			if r.State != Completed && r.Owner != nil {
+				if err := gone(*r.Owner); err != nil {
+					return Record{}, false, err
+				}
+			}
+		}
+		changed := len(kept) != len(*records)
+		*records = kept
+		return Record{}, changed, nil
+	})
+	return err
 }
 
 func (s *Store) Query(ctx context.Context, binding Binding) (Record, error) {

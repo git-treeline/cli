@@ -838,6 +838,74 @@ func privateTestSocket(t *testing.T) string {
 	return filepath.Join(dir, "s.sock")
 }
 
+func TestForceKillLeavesProcessesThatOnlyReuseTheNumber(t *testing.T) {
+	start := func(t *testing.T, command string) (int, <-chan struct{}) {
+		t.Helper()
+		child := exec.Command("sh", "-c", command)
+		child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { _ = child.Wait(); close(done) }()
+		pid := child.Process.Pid
+		t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+		return pid, done
+	}
+	ended := func(done <-chan struct{}) bool {
+		select {
+		case <-done:
+			return true
+		case <-time.After(500 * time.Millisecond):
+			return false
+		}
+	}
+	for _, reused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reused=%v", reused), func(t *testing.T) {
+			socket := privateTestSocket(t)
+			owner, ownerDone := start(t, "exec sleep 60")
+			server, serverDone := start(t, "exec sleep 60")
+			for path, pid := range map[string]int{supervisor.PidPath(socket): owner, supervisor.ChildPidPath(socket): server} {
+				if err := supervisor.WriteStateFile(path, []byte(strconv.Itoa(pid))); err != nil {
+					t.Fatal(err)
+				}
+				if reused {
+					before := time.Now().Add(-time.Hour)
+					if err := os.Chtimes(path, before, before); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if cleaned, err := forceKillSupervisor(socket); err != nil || !cleaned {
+				t.Fatal(cleaned, err)
+			}
+			if ended(ownerDone) == reused || ended(serverDone) == reused {
+				t.Fatal("killed the wrong processes or none")
+			}
+			for _, path := range []string{supervisor.PidPath(socket), supervisor.ChildPidPath(socket)} {
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("%s was kept: %v", path, err)
+				}
+			}
+		})
+	}
+	t.Run("group without its leader", func(t *testing.T) {
+		socket := privateTestSocket(t)
+		group, done := start(t, "sleep 60 & exit 0")
+		<-done
+		if err := supervisor.WriteStateFile(supervisor.ChildPidPath(socket), []byte(strconv.Itoa(group))); err != nil {
+			t.Fatal(err)
+		}
+		reapChildGroup(socket)
+		if err := syscall.Kill(-group, 0); err != nil {
+			t.Fatal("killed a group it could not identify", err)
+		}
+		if supervisor.SurvivingChild(socket) != group {
+			t.Fatal("forgot a server that may still be running")
+		}
+	})
+}
+
 func TestSupervisorSidecarsRejectSymlinks(t *testing.T) {
 	for _, sidecar := range []string{"pid", "startup-lock", "hooks"} {
 		t.Run(sidecar, func(t *testing.T) {

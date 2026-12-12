@@ -182,24 +182,24 @@ func runTrackedStartWith(ctx context.Context, dir string, locks *registry.Lifecy
 		return err
 	}
 	if binding.Kind == "supervisor" {
-		if devresources.Active() {
-			if err := supervisor.RequireManagedDevAdmission(socket); err != nil {
+		// Only the supervisor of this exact start answers to its generation.
+		if state, err := supervisor.RuntimeGenerationStatus(socket, binding.Generation); err == nil && state == "owned" {
+			prior, err := store.Get(ctx, binding.Generation)
+			if err != nil && !errors.Is(err, runtimeowner.ErrUnknown) {
 				return err
 			}
-		}
-		prior, err := store.Get(ctx, binding.Generation)
-		if err != nil {
-			return err
-		}
-		if prior.Allocation.Generation != registry.GetString(allocation, "allocation_generation") || !reflect.DeepEqual(prior.Target, target) {
-			return runtimeowner.ErrConflict
-		}
-		if prior.State == runtimeowner.Owned {
-			if prior.Owner == nil || !runtimeowner.VerifyOwner(*prior.Owner) || prior.ConfigDigest != revision {
-				return runtimeowner.ErrUnknown
+			if err == nil {
+				if prior.Allocation.Generation != registry.GetString(allocation, "allocation_generation") || !reflect.DeepEqual(prior.Target, target) {
+					return runtimeowner.ErrConflict
+				}
+				if prior.ConfigDigest != revision {
+					return &CliError{Message: "The settings in .treeline.yml changed after this worktree's supervisor was started.", Hint: "Run 'gtl stop --kill', then 'gtl start' to use them."}
+				}
 			}
-			if state, err := supervisor.RuntimeGenerationStatus(socket, binding.Generation); err != nil || state != "owned" {
-				return runtimeowner.ErrUnknown
+			if devresources.Active() {
+				if err := supervisor.RequireManagedDevAdmission(socket); err != nil {
+					return err
+				}
 			}
 			status, err := supervisor.Send(socket, "status")
 			if err != nil {
@@ -219,8 +219,6 @@ func runTrackedStartWith(ctx context.Context, dir string, locks *registry.Lifecy
 	if err != nil {
 		return err
 	}
-	// The generation was retained before any hook can start work. Failure is
-	// retained as uncertain; it cannot authorize a second execution of a prefix.
 	for _, entry := range selected {
 		for _, command := range entry.Hook.PreStart {
 			if effects.hook(ctx, dir, interpolateCommand(command, port)) != hookSettledOK {
