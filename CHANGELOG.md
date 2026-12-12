@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+- **`gtl start` works again after a restart or a crash.** For worktrees made with `gtl new`, gtl kept the record of the running server in `/tmp` and refused every later start with `runtime ownership is unknown` once that record was gone, or said the server was never stopped. A start now only asks whether something is still running: the old supervisor, the server it started, or anything on the worktree's port. If not, it starts, also after a `pre_start` hook that failed. A socket left by a dead supervisor no longer blocks a start because another process got its number.
+- **A start that is refused says what is in the way.** It names the process and the command that ends it. gtl stops nothing by itself here, and never starts a second server next to one that still runs. Tracked worktrees now get this check of the port on every start.
+- **`gtl stop` and `gtl stop --kill` succeed when the server is already dead**, and `gtl restart` says that it is not running, instead of `runtime ownership is unknown`.
+
 ## [0.61.2]
 
 - **A hosts file gtl cannot edit no longer stops a checked release.** `gtl release start`/`resume` never ask for a password, so on a machine using `gtl serve hosts sync` they refused at preflight with `privilege_required`. The worktree's line in the managed block of `/etc/hosts` is now left in place and the release goes on, as it does when the block is malformed, unreadable or lists unknown names. One stderr line says so: `gtl: release note: hosts_privilege: <text>`, or `managed_hosts`. The next successful `gtl serve hosts sync` drops the line, now also when no routes are left. Only a hosts write that began and whose result is unknown still stops a release. The refusal reasons `hosts_privilege` and `managed_hosts` are no longer printed.

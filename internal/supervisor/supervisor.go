@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/git-treeline/cli/internal/process"
 	"github.com/google/uuid"
 )
 
@@ -175,6 +176,30 @@ func PidPath(socketPath string) string {
 // handle is gone.
 func ChildPidPath(socketPath string) string {
 	return strings.TrimSuffix(socketPath, ".sock") + ".child.pid"
+}
+
+// SurvivingChild returns the process group of the server whose supervisor died
+// without stopping it, or 0. A group led by a process that began after the group
+// was recorded only got the same number, for instance after a restart.
+func SurvivingChild(socketPath string) int {
+	path := ChildPidPath(socketPath)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return 0
+	}
+	data, err := ReadStateFile(path)
+	if err != nil {
+		return 0
+	}
+	pgid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || !processGroupAlive(pgid) {
+		return 0
+	}
+	// ps reports start times with some drift on Linux.
+	if started, ok := process.StartTime(pgid); ok && started.After(info.ModTime().Add(time.Minute)) {
+		return 0
+	}
+	return pgid
 }
 
 type Supervisor struct {
@@ -354,18 +379,16 @@ func (s *Supervisor) Run() error {
 		if err := validateSocketEndpoint(s.SocketPath); err != nil {
 			return err
 		}
-		if resp, dialErr := Send(s.SocketPath, "status"); dialErr == nil {
+		resp, dialErr := Send(s.SocketPath, "status")
+		if dialErr == nil {
 			return fmt.Errorf("supervisor already running (status: %s) on %s", resp, s.SocketPath)
 		}
-		// A failed dial does not prove the socket is stale: another fresh
-		// supervisor can have bound it before its accept loop/PID file is ready.
-		// Only unlink when a recorded owner is definitely dead.
-		data, readErr := ReadStateFile(PidPath(s.SocketPath))
-		pid, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
-		if readErr != nil || parseErr != nil || pid <= 1 || syscall.Kill(pid, 0) == nil || syscall.Kill(pid, 0) == syscall.EPERM {
+		// Every supervisor holds the lifetime lock before it binds, so with the
+		// lock in hand a refused socket belongs to one that died. Its PID file
+		// proves nothing: the number may be another process's by now.
+		if !errors.Is(dialErr, syscall.ECONNREFUSED) {
 			return fmt.Errorf("supervisor socket exists but is not reachable: %s", s.SocketPath)
 		}
-		_ = os.Remove(PidPath(s.SocketPath))
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("inspecting supervisor socket: %w", err)
 	}

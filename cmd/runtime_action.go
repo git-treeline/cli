@@ -100,21 +100,30 @@ func runTrackedRuntimeActionWith(ctx context.Context, dir, action string, effect
 		return true, runtimeowner.ErrUnknown
 	}
 	record, err := store.Get(ctx, binding.Generation)
-	if err != nil {
+	if err != nil && !errors.Is(err, runtimeowner.ErrUnknown) {
 		return true, err
+	}
+	if err == nil && record.State == runtimeowner.Completed && (action == "stop" || action == "shutdown") {
+		return true, nil
+	}
+	if err != nil || record.Owner == nil || !effects.verify(*record.Owner) {
+		if err := requireServerGone(socket, resolvePort(dir)); err != nil {
+			return true, err
+		}
+		if action == "restart" {
+			return true, &CliError{Message: "The dev server is not running.", Hint: "Start it with 'gtl start'."}
+		}
+		return true, nil
 	}
 	if record.Allocation.Generation != registry.GetString(allocation, "allocation_generation") || !reflect.DeepEqual(record.Target, target) {
 		return true, runtimeowner.ErrConflict
 	}
-	if record.State == runtimeowner.Completed && (action == "stop" || action == "shutdown") {
-		return true, nil
-	}
-	if record.State != runtimeowner.Owned || record.Owner == nil || !effects.verify(*record.Owner) {
-		return true, runtimeowner.ErrUnknown
+	if record.State != runtimeowner.Owned {
+		return true, errSupervisorSilent(record.Owner.PID)
 	}
 	state, err := effects.status(socket, binding.Generation)
 	if err != nil || state != "owned" {
-		return true, runtimeowner.ErrUnknown
+		return true, errSupervisorSilent(record.Owner.PID)
 	}
 	if devresources.Active() {
 		if err := supervisor.RequireManagedDevAdmission(socket); err != nil {
