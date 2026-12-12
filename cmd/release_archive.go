@@ -312,6 +312,10 @@ func (a *archive) examine(ctx context.Context, dir string, final bool) (*worktre
 		}
 	}
 	work, err := linked.Work(ctx)
+	var inside *worktree.InsideError
+	if errors.As(err, &inside) {
+		return refuse("check_failed", inside.Reason)
+	}
 	if err != nil {
 		return refuse("check_failed", "The worktree could not be checked, so nothing was deleted: "+err.Error())
 	}
@@ -348,7 +352,7 @@ func describeWork(work worktree.Work) string {
 	}
 	count(work.ChangedFiles, "changed file", "changed files")
 	count(work.UntrackedFiles, "new file", "new files")
-	count(work.UnreachableCommits, "commit that is on no branch", "commits that are on no branch")
+	count(work.UnreachableCommits, "commit that exists nowhere else", "commits that exist nowhere else")
 	if work.InProgress != "" {
 		parts = append(parts, "a "+work.InProgress+" in progress")
 	}

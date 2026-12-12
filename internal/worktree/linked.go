@@ -31,11 +31,13 @@ type Linked struct {
 	gitDir     string
 	common     string
 	registered string
+	path       string
 }
 
 // OpenLinked opens the linked worktree whose files are in dir and which belongs
 // at path. It writes nothing.
 func OpenLinked(ctx context.Context, dir, path string) (*Linked, error) {
+	dir, path = canonicalMissing(dir), canonicalMissing(path)
 	marker := filepath.Join(dir, ".git")
 	info, err := os.Lstat(marker)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -61,7 +63,7 @@ func OpenLinked(ctx context.Context, dir, path string) (*Linked, error) {
 	if err != nil {
 		return nil, err
 	}
-	l := &Linked{Dir: dir, gitDir: gitDir, common: common}
+	l := &Linked{Dir: dir, path: path, gitDir: gitDir, common: common}
 	at, err := readPathFile(filepath.Join(gitDir, "gitdir"), "")
 	if err != nil {
 		return nil, fmt.Errorf("git's record of the worktree at %s is unreadable: %w", path, err)
@@ -135,7 +137,7 @@ func UnregisterMissing(ctx context.Context, repo, path string) error {
 		if err != nil || !samePath(filepath.Dir(at), path) {
 			continue
 		}
-		scan := newWorkScan(ctx)
+		scan := newWorkScan(ctx, &folderScan{})
 		if err := scan.recorded(gitDirs{gitDir: gitDir}); err != nil {
 			return err
 		}
@@ -249,8 +251,12 @@ func readPathFile(file, prefix string) (string, error) {
 }
 
 // gitDirs runs Git against explicit directories. With no gitDir Git finds the
-// repository from workTree itself.
-type gitDirs struct{ gitDir, workTree, index string }
+// repository from workTree itself. borrows are the object folders of other
+// repositories it needs, which it may name by a place they have left.
+type gitDirs struct {
+	gitDir, workTree, index string
+	borrows                 []string
+}
 
 func (g gitDirs) run(ctx context.Context, args ...string) ([]byte, error) {
 	out, _, err := g.exec(ctx, nil, args...)
@@ -266,7 +272,10 @@ func (g gitDirs) exec(ctx context.Context, stdin []byte, args ...string) ([]byte
 			cmd.Env = append(cmd.Env, value)
 		}
 	}
-	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "LC_ALL=C")
+	if len(g.borrows) > 0 {
+		cmd.Env = append(cmd.Env, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+strings.Join(g.borrows, string(os.PathListSeparator)))
+	}
 	cmd.Dir = g.workTree
 	if g.gitDir != "" {
 		cmd.Env = append(cmd.Env, "GIT_DIR="+g.gitDir)

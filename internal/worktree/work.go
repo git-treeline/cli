@@ -47,12 +47,15 @@ func (w Work) Empty() bool { return !w.Uncommitted() && w.UnreachableCommits == 
 // Work inspects the worktree without changing it. Any doubt is an error, never
 // an empty result.
 func (l *Linked) Work(ctx context.Context) (Work, error) {
-	s := newWorkScan(ctx)
+	s := newWorkScan(ctx, &folderScan{dir: l.Dir, path: l.path, submodule: map[string]bool{}, hashed: map[string]bool{}})
 	repo := gitDirs{gitDir: l.gitDir, workTree: l.Dir}
 	if err := s.recorded(repo); err != nil {
 		return Work{}, err
 	}
 	if err := s.files(repo, "", l.gitDir); err != nil {
+		return Work{}, err
+	}
+	if err := s.repositoriesInside(l.Dir, "", false); err != nil {
 		return Work{}, err
 	}
 	return s.result(), nil
@@ -70,15 +73,17 @@ type workScan struct {
 	hash               hash.Hash
 	work               Work
 	changed, untracked map[string]bool
+	repositories       map[string]bool // those inside with commits of their own
+	folder             *folderScan
 }
 
-func newWorkScan(ctx context.Context) *workScan {
-	return &workScan{ctx: ctx, hash: sha256.New(), changed: map[string]bool{}, untracked: map[string]bool{}}
+func newWorkScan(ctx context.Context, folder *folderScan) *workScan {
+	return &workScan{ctx: ctx, folder: folder, hash: sha256.New(), changed: map[string]bool{}, untracked: map[string]bool{}, repositories: map[string]bool{}}
 }
 
 func (s *workScan) result() Work {
 	s.work.ChangedFiles, s.work.UntrackedFiles = len(s.changed), len(s.untracked)
-	for _, set := range []map[string]bool{s.changed, s.untracked} {
+	for _, set := range []map[string]bool{s.changed, s.untracked, s.repositories} {
 		names := make([]string, 0, len(set))
 		for name := range set {
 			names = append(names, name)
@@ -104,6 +109,26 @@ func (s *workScan) note(fields ...string) {
 // recorded covers what Git's own record of the worktree holds, which exists
 // also without the folder: staged changes, an interrupted operation and commits.
 func (s *workScan) recorded(repo gitDirs) error {
+	repo.workTree = ""
+	if err := s.recordedChanges(repo); err != nil {
+		return err
+	}
+	_, born, err := s.head(repo)
+	if err != nil {
+		return err
+	}
+	tips := []string{"--glob=refs/worktree/*"}
+	if born {
+		tips = append(tips, "HEAD")
+	}
+	if _, err := s.commits(repo, append(tips, "--not", "--branches", "--tags", "--remotes", "--not")); err != nil {
+		return err
+	}
+	s.work.ChangedFiles, s.work.UntrackedFiles = len(s.changed), len(s.untracked)
+	return s.submoduleRepositories(filepath.Join(repo.gitDir, "modules"))
+}
+
+func (s *workScan) recordedChanges(repo gitDirs) error {
 	// Staged changes and the index only need the record; a missing folder must
 	// not be read as every file deleted.
 	repo.workTree = ""
@@ -141,15 +166,7 @@ func (s *workScan) recorded(repo gitDirs) error {
 			return err
 		}
 	}
-	tips := []string{"--glob=refs/worktree/*"}
-	if born {
-		tips = append(tips, "HEAD")
-	}
-	if err := s.commits(repo, append(tips, "--not", "--branches", "--tags", "--remotes")); err != nil {
-		return err
-	}
-	s.work.ChangedFiles, s.work.UntrackedFiles = len(s.changed), len(s.untracked)
-	return s.submoduleRepositories(filepath.Join(repo.gitDir, "modules"))
+	return nil
 }
 
 // head returns where HEAD points and whether there is a commit. A HEAD that
@@ -184,14 +201,18 @@ func (s *workScan) optional(repo gitDirs, args ...string) (string, bool, error) 
 	return string(out), err == nil, err
 }
 
-func (s *workScan) commits(repo gitDirs, args []string) error {
-	out, _, err := repo.exec(s.ctx, nil, append([]string{"rev-list"}, args...)...)
+// commits counts what rev-list finds. Further revisions come on its input.
+func (s *workScan) commits(repo gitDirs, args []string, revisions ...string) (int, error) {
+	out, _, err := repo.exec(s.ctx, []byte(strings.Join(revisions, "\n")), append(append([]string{"rev-list"}, args...), "--stdin")...)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	s.note("commits", string(out))
-	s.work.UnreachableCommits += bytes.Count(out, []byte{'\n'})
-	return nil
+	count := bytes.Count(out, []byte{'\n'})
+	if count > 0 {
+		s.note("commits", string(out))
+		s.work.UnreachableCommits += count
+	}
+	return count, nil
 }
 
 // submoduleRepositories finds the repositories of this worktree's submodules,
@@ -211,7 +232,7 @@ func (s *workScan) submoduleRepositories(dir string) error {
 		}
 		path := filepath.Join(dir, entry.Name())
 		if _, err := os.Stat(filepath.Join(path, "HEAD")); err == nil {
-			if err := s.ownCommits(gitDirs{gitDir: path}); err != nil {
+			if err := s.ownSubmodule(path); err != nil {
 				return err
 			}
 			path = filepath.Join(path, "modules")
@@ -223,15 +244,22 @@ func (s *workScan) submoduleRepositories(dir string) error {
 	return nil
 }
 
-// ownCommits counts the commits of a repository that is deleted as a whole.
+func (s *workScan) ownSubmodule(gitDir string) error {
+	repo, _ := s.repository(gitDir, "")
+	return s.ownCommits(repo)
+}
+
+// ownCommits counts the commits of a repository that is deleted as a whole:
+// those nothing shows to have come from a remote or to have been sent to one.
 func (s *workScan) ownCommits(repo gitDirs) error {
-	_, born, err := s.head(repo)
+	head, born, err := s.head(repo)
 	if err != nil {
 		return err
 	}
-	args := []string{"--branches"}
+	var tips []string
 	if born {
-		args = append(args, "HEAD")
+		lines := strings.Fields(head)
+		tips = append(tips, lines[len(lines)-1])
 	}
 	if _, stashed, err := s.optional(repo, "rev-parse", "--verify", "-q", "refs/stash"); err != nil {
 		return err
@@ -240,15 +268,49 @@ func (s *workScan) ownCommits(repo gitDirs) error {
 		if err != nil {
 			return err
 		}
-		args = append(args, strings.Fields(string(out))...)
+		tips = append(tips, strings.Fields(string(out))...)
 	}
-	args = append(args, "--not", "--remotes")
-	// A shallow clone's oldest commits were fetched, possibly without a ref.
-	shallow, err := os.ReadFile(filepath.Join(repo.gitDir, "shallow"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	made, err := madeHere(repo)
+	if err != nil {
 		return err
 	}
-	return s.commits(repo, append(args, strings.Fields(string(shallow))...))
+	if len(made) > 0 {
+		// Commits made here that only a tag keeps.
+		tags, err := s.taggedCommits(repo)
+		if err != nil {
+			return err
+		}
+		tagged, err := s.existing(repo, tags, func(commit string) bool { return made[commit] })
+		if err != nil {
+			return err
+		}
+		tips = append(tips, tagged...)
+	}
+	remotes, err := repo.run(s.ctx, "remote")
+	if err != nil {
+		return err
+	}
+	if len(remotes) == 0 {
+		_, err := s.commits(repo, []string{"--branches", "--tags"}, tips...)
+		return err
+	}
+	// The second --not ends the first, which older Git applies to stdin too.
+	args := []string{"--branches", "--not", "--remotes", "--not"}
+	// Looked up only when a remote branch does not already cover everything.
+	before := *s
+	before.hash = sha256.New()
+	if count, err := before.commits(repo, args, tips...); err != nil || count == 0 {
+		return err
+	}
+	fetched, err := s.fetched(repo, made)
+	if err != nil {
+		return err
+	}
+	for _, commit := range fetched {
+		tips = append(tips, "^"+commit)
+	}
+	_, err = s.commits(repo, args, tips...)
+	return err
 }
 
 // files covers the folder itself: changed and untracked files, then submodules.
@@ -266,12 +328,9 @@ func (s *workScan) files(repo gitDirs, prefix, record string) error {
 	if err != nil {
 		return err
 	}
-	for _, line := range strings.Split(said, "\n") {
-		// Git exits 0 when it could not read a folder, and only says so. Filter
-		// programs such as git-lfs write here too, without Git's prefixes.
-		if strings.HasPrefix(line, "warning: ") || strings.HasPrefix(line, "error: ") || strings.HasPrefix(line, "fatal: ") {
-			return fmt.Errorf("git status: %s", line)
-		}
+	// Git exits 0 when it could not read a folder, and only says so.
+	if complaint := gitComplaint(said); complaint != "" {
+		return fmt.Errorf("git status: %s", complaint)
 	}
 	for _, entry := range fields(status) {
 		// Ordinary entries have 8 fields before the path, unmerged ones 10.
@@ -285,6 +344,9 @@ func (s *workScan) files(repo gitDirs, prefix, record string) error {
 		}
 		path := parts[skip]
 		set[prefix+path] = true
+		if strings.HasSuffix(path, "/") {
+			s.folder.hashed[filepath.Join(repo.workTree, path)] = true
+		}
 		s.note("status", strings.Join(parts[:skip], " "))
 		if err := s.content(filepath.Join(repo.workTree, path), prefix+path); err != nil {
 			return err
@@ -368,17 +430,19 @@ func (s *workScan) submodule(parent gitDirs, prefix, path, commit, record string
 	marker := filepath.Join(dir, ".git")
 	gitDir := marker
 	if info, err := os.Lstat(marker); err == nil && !info.IsDir() {
-		if gitDir, err = readGitFile(marker); err != nil {
+		if gitDir, err = s.readGitFile(marker); err != nil {
 			return err
 		}
 	}
 	if _, err := os.Stat(filepath.Join(gitDir, "HEAD")); errors.Is(err, fs.ErrNotExist) {
 		// Not checked out. Git reports nothing for files put in its place.
+		s.folder.hashed[dir] = true
 		return s.unknownFiles(dir, name)
 	} else if err != nil {
 		return err
 	}
-	repo := gitDirs{gitDir: gitDir, workTree: dir}
+	s.folder.submodule[dir] = true
+	repo, _ := s.repository(gitDir, dir)
 	head, _, err := s.head(repo)
 	if err != nil {
 		return err
@@ -387,7 +451,7 @@ func (s *workScan) submodule(parent gitDirs, prefix, path, commit, record string
 		s.changed[name] = true
 	}
 	s.note("submodule", name, head)
-	staged := newWorkScan(s.ctx)
+	staged := newWorkScan(s.ctx, s.folder)
 	if err := staged.recorded(repo); err != nil {
 		return err
 	}
