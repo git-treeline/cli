@@ -353,7 +353,11 @@ supervisor to stop, and every other check and cleanup still runs. When
 `gtl release inspect` refuses with `runtime_binding_unavailable` for a legacy
 allocation, it adds `gtl: release refused: adoptable: ...` to stderr, or the
 adoption refusal reason. Once adopted, `gtl start` uses tracked ownership too.
-Older CLIs that support schema 4 refuse a registry containing the new binding.
+While any allocation or retained release operation holds `adopted_quiescent`,
+the registry is written as schema 5; otherwise it stays on schema 4. A gtl
+from before adoption can still list allocations from a schema-5 registry, but
+`status` and every command that changes the registry refuse with
+`unsupported release registry version` until it is upgraded.
 
 App-managed development hosts (`TREELINE_MANAGED=app` and
 `TREELINE_CHANNEL=dev`) support a bounded fixture lifecycle using the canonical
