@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -825,4 +827,168 @@ func freshFixtureEnrollment(t *testing.T, reg *Registry, target TargetIdentity, 
 		t.Fatal(err)
 	}
 	return result
+}
+
+// Even without the lifecycle lock, the registry transaction alone decides: a
+// superseded operation can begin nothing, and one that began is not superseded.
+func TestReleaseRegistrySupersedesOnlyUntouchedOperations(t *testing.T) {
+	reg, request := enrolledRequest(t)
+	first, _, err := reg.PrepareRelease(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := request
+	next.OperationID = uuid.NewString()
+	if ids, err := reg.CheckNewRelease(request.Target.Path); err != nil || len(ids) != 1 || ids[0] != request.OperationID {
+		t.Fatalf("supersedable operations: %v %v", ids, err)
+	}
+	if _, _, err := reg.PrepareRelease(next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.BeginReleasePhase(first.OperationID, PhasePreHook, first.Revision); err == nil {
+		t.Fatal("superseded operation began a phase")
+	}
+	ops, err := reg.ListReleases()
+	if err != nil || len(ops) != 1 || ops[0].OperationID != next.OperationID {
+		t.Fatalf("retained operations: %+v %v", ops, err)
+	}
+	begin(t, reg, next.OperationID, PhasePreHook)
+	before, _ := os.ReadFile(reg.Path)
+	last := request
+	last.OperationID = uuid.NewString()
+	var held *ReservationError
+	if _, _, err := reg.PrepareRelease(last); !errors.As(err, &held) || held.OperationID != next.OperationID {
+		t.Fatalf("started operation superseded: %v", err)
+	}
+	if after, _ := os.ReadFile(reg.Path); !bytes.Equal(before, after) {
+		t.Fatal("refusal changed the registry")
+	}
+}
+
+func TestReleaseRegistryRefusedReplacementKeepsUntouchedOperation(t *testing.T) {
+	reg, request := enrolledRequest(t)
+	if _, _, err := reg.PrepareRelease(request); err != nil {
+		t.Fatal(err)
+	}
+	bad := request
+	bad.OperationID = uuid.NewString()
+	bad.Allocation.Generation = uuid.NewString()
+	if _, _, err := reg.PrepareRelease(bad); err == nil {
+		t.Fatal("changed generation accepted")
+	}
+	if operation(t, reg, request.OperationID).Outcome() != "prepared" {
+		t.Fatal("refused replacement dropped the operation")
+	}
+}
+
+// The store's shape is shared with other installed gtl versions: superseding
+// must leave schema 4 with the same fields, and one reservation per target.
+func TestReleaseRegistrySupersedingKeepsTheStoredShape(t *testing.T) {
+	shape := func(reg *Registry) string {
+		raw, err := os.ReadFile(reg.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var store struct {
+			Version    int                          `json:"version"`
+			Operations []map[string]json.RawMessage `json:"release_operations"`
+		}
+		if err := json.Unmarshal(raw, &store); err != nil || len(store.Operations) != 1 {
+			t.Fatalf("store: %v, %d operations", err, len(store.Operations))
+		}
+		keys := []string{fmt.Sprint(store.Version)}
+		for key := range store.Operations[0] {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+		return strings.Join(keys, " ") + string(store.Operations[0]["phases"])
+	}
+	reg, request := enrolledRequest(t)
+	if _, _, err := reg.PrepareRelease(request); err != nil {
+		t.Fatal(err)
+	}
+	before := shape(reg)
+	request.OperationID = uuid.NewString()
+	if _, _, err := reg.PrepareRelease(request); err != nil {
+		t.Fatal(err)
+	}
+	if after := shape(reg); before != after {
+		t.Fatalf("stored shape changed:\n%s\n%s", before, after)
+	}
+}
+
+func TestPruneAndForgetDropOnlyUntouchedReservations(t *testing.T) {
+	for _, gone := range []bool{true, false} {
+		for _, state := range []string{"pending", "blocked", "started", "uncertain", "completed"} {
+			t.Run(fmt.Sprintf("%s gone=%v", state, gone), func(t *testing.T) {
+				reg, request := enrolledRequest(t)
+				other := filepath.Join(t.TempDir(), "gone")
+				if err := reg.Allocate(Allocation{"worktree": other, "project": "other"}); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := reg.PrepareRelease(request); err != nil {
+					t.Fatal(err)
+				}
+				if state != "pending" {
+					token := begin(t, reg, request.OperationID, PhasePreHook)
+					code := map[string]string{"blocked": "privilege_required", "uncertain": "unknown", "completed": "ok"}[state]
+					if state != "started" {
+						if _, err := reg.RecordReleasePhase(token, PhaseResult{state, code}); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				if gone {
+					if err := os.RemoveAll(request.Target.Path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				untouched := state == "pending" || state == "blocked"
+				stored, _ := os.ReadFile(reg.Path)
+
+				for name, prune := range map[string]func() (int, []ReservedAllocation, error){"prune": reg.Prune, "stale": reg.PruneStale} {
+					if err := os.WriteFile(reg.Path, stored, 0600); err != nil {
+						t.Fatal(err)
+					}
+					// PruneStale also selects the fixture's directory, which is no checkout.
+					selected := gone || name == "stale"
+					wantCount, wantReserved := 1, 0
+					if selected && untouched {
+						wantCount = 2
+					} else if selected {
+						wantReserved = 1
+					}
+					count, reserved, err := prune()
+					if err != nil || count != wantCount || len(reserved) != wantReserved {
+						t.Fatalf("%s: count=%d reserved=%+v err=%v", name, count, reserved, err)
+					}
+					if wantReserved == 1 && reserved[0] != (ReservedAllocation{request.Target.Path, request.OperationID}) {
+						t.Fatalf("%s named %+v", name, reserved[0])
+					}
+					ops, err := reg.ListReleases()
+					if err != nil || (len(ops) == 0) != (selected && untouched) {
+						t.Fatalf("%s left operations %+v: %v", name, ops, err)
+					}
+				}
+
+				if err := os.WriteFile(reg.Path, stored, 0600); err != nil {
+					t.Fatal(err)
+				}
+				removed, err := reg.Forget(request.Target.Path)
+				if untouched {
+					if ops, listErr := reg.ListReleases(); err != nil || !removed || listErr != nil || len(ops) != 0 {
+						t.Fatalf("forget: removed=%v err=%v ops=%+v %v", removed, err, ops, listErr)
+					}
+					return
+				}
+				var held *ReservationError
+				if removed || !errors.As(err, &held) || held.OperationID != request.OperationID {
+					t.Fatalf("forget: removed=%v err=%v", removed, err)
+				}
+				if after, _ := os.ReadFile(reg.Path); !bytes.Equal(stored, after) {
+					t.Fatal("refused forget changed the registry")
+				}
+			})
+		}
+	}
 }

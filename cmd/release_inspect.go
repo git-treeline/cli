@@ -47,8 +47,10 @@ func newReleaseInspectCommand(registryPath string) *cobra.Command {
 				if existing != nil {
 					return releaseRefusal("operation_exists_use_resume")
 				}
-				if err := reg.CheckReleaseReservations([]string{path}); err != nil {
-					return releaseRefusal("reservation_refused")
+				if _, err := reg.CheckNewRelease(path); err != nil {
+					refusal := reservationRefusal(err)
+					printReleaseReason(cmd.ErrOrStderr(), refusal)
+					return refusal
 				}
 				return nil
 			}
@@ -92,7 +94,7 @@ func newReleaseInspectCommand(registryPath string) *cobra.Command {
 					// reserves the target. Builds the adapter only; no process runs.
 					if len(registry.ExtractDatabases(allocation)) > 0 {
 						if err := format.ValidateDatabaseCleanupBinding(path, registry.GetString(allocation, "database_adapter")); err != nil {
-							writeReleaseReason(cmd.ErrOrStderr(), databaseCleanupReason(err))
+							writeReleaseReason(cmd.ErrOrStderr(), databaseCleanupReason(err), "")
 							return releaseRefusal("config_unavailable")
 						}
 					}

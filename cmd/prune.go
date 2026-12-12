@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -76,17 +77,15 @@ var pruneCmd = &cobra.Command{
 		// before/after diff keeps this independent of which path ran.
 		before := reg.Allocations()
 
-		var count int
-		var err error
+		prune := reg.Prune
 		if pruneStale {
-			count, err = reg.PruneStale()
-		} else {
-			count, err = reg.Prune()
+			prune = reg.PruneStale
 		}
-
+		count, reserved, err := prune()
 		if err != nil {
 			return err
 		}
+		reportReserved(reserved)
 
 		if count == 0 {
 			fmt.Println("Nothing to prune.")
@@ -100,6 +99,28 @@ var pruneCmd = &cobra.Command{
 		surfaceOrphanedBranches(reg)
 		return nil
 	},
+}
+
+// reportReserved names the allocations a prune kept for an unfinished release.
+func reportReserved(reserved []registry.ReservedAllocation) {
+	for _, r := range reserved {
+		fmt.Fprintln(os.Stderr, style.Warnf("skipped %s: reserved by unfinished release %s (see gtl release status %s)", r.Worktree, r.OperationID, r.OperationID))
+	}
+}
+
+// splitReserved separates the allocations a release may take from those an
+// unfinished release holds, so one held worktree does not refuse the batch.
+func splitReserved(reg *registry.Registry, allocs []registry.Allocation) (free []registry.Allocation, reserved []registry.ReservedAllocation) {
+	for _, a := range allocs {
+		path := registry.GetString(a, "worktree")
+		var held *registry.ReservationError
+		if errors.As(checkReleaseReservation(reg, path, a), &held) {
+			reserved = append(reserved, registry.ReservedAllocation{Worktree: path, OperationID: held.OperationID})
+			continue
+		}
+		free = append(free, a)
+	}
+	return free, reserved
 }
 
 // prunableAllocations returns the registered allocations whose worktree
@@ -138,7 +159,8 @@ func runPruneMerged() error {
 
 	wtBranches := worktree.WorktreeBranches(repoPath)
 	reg := registry.New("")
-	matches := reg.FindMergedAllocations(mergedBranches, wtBranches)
+	matches, reserved := splitReserved(reg, reg.FindMergedAllocations(mergedBranches, wtBranches))
+	reportReserved(reserved)
 
 	if len(matches) == 0 {
 		fmt.Println("No allocations on merged branches.")

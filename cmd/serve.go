@@ -676,17 +676,28 @@ var serveHostsSyncCmd = &cobra.Command{
 			fmt.Println("Hosts sync is macOS-only (*.localhost resolves natively on Linux).")
 			return nil
 		}
-		hostnames := routeHostnames(domain)
-		if len(hostnames) == 0 {
-			fmt.Println("No active routes to sync.")
-			return nil
-		}
-		if err := service.SyncHosts(hostnames); err != nil {
+		// routeHostnames reads an unreadable registry as no routes, which
+		// would now remove every managed entry.
+		if _, err := registry.New("").ReleasePreflight(); err != nil {
 			return fmt.Errorf("hosts sync failed: %w", err)
 		}
-		fmt.Printf("Synced %d host(s) to /etc/hosts.\n", len(hostnames))
-		return nil
+		return syncRouteHosts(routeHostnames(domain), service.SyncHosts)
 	},
+}
+
+// syncRouteHosts also syncs an empty route list, so the entry a release left
+// behind for the last worktree is removed. Without a managed block that is a
+// no-op and asks for no privilege.
+func syncRouteHosts(hostnames []string, sync func([]string) error) error {
+	if err := sync(hostnames); err != nil {
+		return fmt.Errorf("hosts sync failed: %w", err)
+	}
+	if len(hostnames) == 0 {
+		fmt.Println("No active routes to sync.")
+		return nil
+	}
+	fmt.Printf("Synced %d host(s) to /etc/hosts.\n", len(hostnames))
+	return nil
 }
 
 var serveHostsCleanCmd = &cobra.Command{

@@ -13,12 +13,16 @@ import (
 )
 
 // Domain is supplied by the caller's validated configuration. This adapter
-// never loads or migrates config and never elevates privileges.
+// never loads or migrates config and never elevates privileges. A hosts entry
+// it cannot remove is a harmless leftover that the next hosts sync, which
+// rebuilds the whole managed block from the registry, drops; it completes the
+// phase and reports the note code to Leftover.
 type releaseHostsAdapter struct {
 	Registry *registry.Registry
 	Domain   string
 	Read     func() (service.ManagedHostsSnapshot, error)
 	Write    func(service.ManagedHostsSnapshot, []string) error
+	Leftover func(note string)
 }
 
 func (a releaseHostsAdapter) Run(ctx context.Context, op registry.ReleaseOperation) registry.PhaseResult {
@@ -44,13 +48,18 @@ func (a releaseHostsAdapter) Run(ctx context.Context, op registry.ReleaseOperati
 	if !retired || !started {
 		return blocked
 	}
+	if op.Snapshot.Project == "" {
+		return complete
+	}
+	leave := func(note string) registry.PhaseResult {
+		if a.Leftover != nil {
+			a.Leftover(note)
+		}
+		return complete
+	}
 	domain := strings.ToLower(a.Domain)
 	if !releaseHostsDomainValid(domain) {
-		return registry.PhaseResult{State: "blocked", Code: "config_changed"}
-	}
-	desired, err := a.desired(domain)
-	if err != nil {
-		return blocked
+		return leave(noteManagedHosts)
 	}
 	read := a.Read
 	if read == nil {
@@ -58,17 +67,18 @@ func (a releaseHostsAdapter) Run(ctx context.Context, op registry.ReleaseOperati
 	}
 	snapshot, err := read()
 	if err != nil {
-		return blocked
+		return leave(noteManagedHosts)
 	}
 	managed := normalizedReleaseHosts(snapshot.Hostnames())
-	if op.Snapshot.Project == "" || len(managed) == 0 {
+	released := strings.ToLower(proxy.RouteKey(op.Snapshot.Project, op.Snapshot.Branch) + "." + domain)
+	if !slices.Contains(managed, released) {
 		return complete
 	}
-	released := strings.ToLower(proxy.RouteKey(op.Snapshot.Project, op.Snapshot.Branch) + "." + domain)
-	if !releaseHostsDomainValid(released) {
-		return registry.PhaseResult{State: "blocked", Code: "config_changed"}
+	desired, err := a.desired(domain)
+	if err != nil {
+		return leave(noteManagedHosts)
 	}
-	if !slices.Contains(managed, released) || slices.Equal(managed, desired) {
+	if slices.Equal(managed, desired) {
 		return complete
 	}
 	if ctx.Err() != nil {
@@ -78,44 +88,30 @@ func (a releaseHostsAdapter) Run(ctx context.Context, op registry.ReleaseOperati
 	if write == nil {
 		write = service.SyncManagedHostsNoninteractive
 	}
-	if err := write(snapshot, append([]string(nil), desired...)); err != nil {
-		switch {
-		case errors.Is(err, service.ErrHostsPrivilegeRequired):
-			return registry.PhaseResult{State: "blocked", Code: "privilege_required"}
-		case errors.Is(err, service.ErrHostsChanged), errors.Is(err, service.ErrHostsBusy):
-			return blocked
-		default:
-			return unknown
-		}
+	switch err := write(snapshot, append([]string(nil), desired...)); {
+	case errors.Is(err, service.ErrHostsUncertain):
+		// The write began and its result is unknown, so the hosts file itself
+		// may be damaged. Every other error precedes the write.
+		return unknown
+	case errors.Is(err, service.ErrHostsPrivilegeRequired):
+		return leave(noteHostsPrivilege)
+	case err != nil:
+		return leave(noteManagedHosts)
 	}
 	verified, err := read()
 	if err != nil || !slices.Equal(normalizedReleaseHosts(verified.Hostnames()), desired) {
-		return unknown
-	}
-	// Do not certify an obsolete survivor set if another allocation changed
-	// during this shared-file effect. Other lifecycle writers remain a rollout
-	// prerequisite; this check does not claim to lock arbitrary hosts editors.
-	latest, err := a.desired(domain)
-	if err != nil || !slices.Equal(latest, desired) {
-		return unknown
+		return leave(noteManagedHosts)
 	}
 	return complete
 }
 
 func (a releaseHostsAdapter) desired(domain string) ([]string, error) {
-	return a.desiredExcluding(domain, nil)
-}
-
-func (a releaseHostsAdapter) desiredExcluding(domain string, retiring *registry.ReleaseOperation) ([]string, error) {
 	allocs, err := a.Registry.ReleasePreflight()
 	if err != nil {
 		return nil, err
 	}
 	var hosts []string
 	for _, alloc := range allocs {
-		if retiring != nil && retiring.Allocation.Kind == "allocated" && registry.GetString(alloc, "worktree") == retiring.Target.Path && registry.GetString(alloc, "allocation_generation") == retiring.Allocation.Generation {
-			continue
-		}
 		project, projectOK := alloc["project"].(string)
 		branch, branchOK := alloc["branch"].(string)
 		_, hasProject := alloc["project"]

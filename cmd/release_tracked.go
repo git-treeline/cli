@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 
 	"github.com/git-treeline/cli/internal/format"
@@ -58,6 +59,7 @@ func releaseTrackedAllocation(ctx context.Context, reg *registry.Registry, locks
 	}
 	executor.HeldLocks = locks
 	_, executionErr := executor.Start(ctx, intent)
+	writeReleaseNotes(os.Stderr, executor)
 	retained, readErr := reg.GetRelease(intent.OperationID)
 	code := publicReleaseErrorCode(executionErr)
 	if readErr != nil {

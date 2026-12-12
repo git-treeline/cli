@@ -106,53 +106,56 @@ func TestReleaseHostsOptInAndReadRefusals(t *testing.T) {
 	for _, kind := range []string{"missing", "unmanaged", "unrelated managed", "malformed", "read error", "corrupt registry", "invalid survivor", "invalid domain", "stale phase"} {
 		t.Run(kind, func(t *testing.T) {
 			a, op, path, survivor := releaseHostsFixture(t)
-			want := "blocked"
-			code := "failed"
+			want, code, note := "completed", "ok", ""
 			switch kind {
 			case "missing":
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
-				want = "completed"
 			case "unmanaged":
 				if err := os.WriteFile(path, []byte("127.0.0.1 localhost\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
-				want = "completed"
 			case "unrelated managed":
 				if err := os.WriteFile(path, []byte(releaseHostsContent("unrelated.example.test")), 0600); err != nil {
 					t.Fatal(err)
 				}
-				want = "completed"
 			case "malformed":
+				note = noteManagedHosts
 				if err := os.WriteFile(path, []byte("# BEGIN git-treeline"+platform.DevSuffix()+"\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			case "read error":
+				note = noteManagedHosts
 				a.Read = func() (service.ManagedHostsSnapshot, error) { return service.ManagedHostsSnapshot{}, os.ErrPermission }
 			case "corrupt registry":
+				want, code = "blocked", "failed"
 				if err := os.WriteFile(a.Registry.Path, []byte(`{broken`), 0600); err != nil {
 					t.Fatal(err)
 				}
 			case "invalid survivor":
+				note = noteManagedHosts
 				if err := a.Registry.Allocate(registry.Allocation{"worktree": survivor, "project": 17, "branch": "main"}); err != nil {
 					t.Fatal(err)
 				}
 			case "invalid domain":
 				a.Domain = "example.test\n192.0.2.1 other"
-				code = "config_changed"
+				note = noteManagedHosts
 			case "stale phase":
+				want, code = "blocked", "failed"
 				op.Revision--
 			}
-			if want == "completed" {
-				code = "ok"
-			}
+			left := ""
+			a.Leftover = func(code string) { left += code }
 			before, _ := os.ReadFile(path)
 			a.Write = func(service.ManagedHostsSnapshot, []string) error {
 				t.Fatal("no-op/refusal dispatched write")
 				return nil
 			}
 			requireHostsOutcome(t, a.Run(context.Background(), op), want, code)
+			if left != note {
+				t.Fatalf("leftover note = %q, want %q", left, note)
+			}
 			after, _ := os.ReadFile(path)
 			if !bytes.Equal(before, after) {
 				t.Fatal("no-op/refusal changed hosts")
@@ -165,7 +168,9 @@ func TestReleaseHostsExplicitWriteAndVerificationOutcomes(t *testing.T) {
 	for _, kind := range []string{"permission", "changed", "busy", "partial", "unknown error", "lying success", "readback failure", "changed survivors"} {
 		t.Run(kind, func(t *testing.T) {
 			a, op, path, survivor := releaseHostsFixture(t)
-			state, code := "uncertain", "unknown"
+			state, code, note := "completed", "ok", noteManagedHosts
+			left := ""
+			a.Leftover = func(code string) { left += code }
 			writes := 0
 			a.Write = func(snapshot service.ManagedHostsSnapshot, desired []string) error {
 				writes++
@@ -211,13 +216,20 @@ func TestReleaseHostsExplicitWriteAndVerificationOutcomes(t *testing.T) {
 					return service.ReadManagedHostsStrict(path)
 				}
 			}
-			if kind == "permission" {
-				state, code = "blocked", "privilege_required"
-			}
-			if kind == "changed" || kind == "busy" {
-				state, code = "blocked", "failed"
+			switch kind {
+			case "permission":
+				note = noteHostsPrivilege
+			case "partial":
+				// The only failure that may have damaged the file.
+				state, code, note = "uncertain", "unknown", ""
+			case "changed survivors":
+				// The entry is gone; the next sync picks up the rename.
+				note = ""
 			}
 			requireHostsOutcome(t, a.Run(context.Background(), op), state, code)
+			if left != note {
+				t.Fatalf("leftover note = %q, want %q", left, note)
+			}
 			if writes != 1 {
 				t.Fatalf("write count: %d", writes)
 			}

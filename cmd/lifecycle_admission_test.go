@@ -92,6 +92,21 @@ func commandLifecycleReserve(t *testing.T, reg *registry.Registry, root, common 
 	return id
 }
 
+// commandLifecycleBegin starts an operation's first phase, so it may have had
+// an effect and keeps its reservation against a new release.
+func commandLifecycleBegin(t *testing.T, reg *registry.Registry, id string) registry.PhaseToken {
+	t.Helper()
+	op, err := reg.GetRelease(id)
+	if err != nil || op == nil {
+		t.Fatalf("operation: %v", err)
+	}
+	token, err := reg.BeginReleasePhase(id, op.Phases[0].Name, op.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
 func commandLifecycleUnchanged(t *testing.T, reg *registry.Registry, before []byte, roots ...string) {
 	t.Helper()
 	if after, err := os.ReadFile(reg.Path); err != nil || !bytes.Equal(before, after) {
@@ -238,7 +253,7 @@ func TestLifecycleReleaseRefusesBeforeConfigAndHooks(t *testing.T) {
 					if batch {
 						reserved = b
 					}
-					commandLifecycleReserve(t, reg, reserved, "")
+					commandLifecycleBegin(t, reg, commandLifecycleReserve(t, reg, reserved, ""))
 				}
 				allocs, err := reg.ReleasePreflight()
 				if err != nil {

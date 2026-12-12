@@ -26,19 +26,33 @@ type releaseExecutor struct {
 	RunPhase  func(context.Context, registry.ReleaseOperation, registry.ReleasePhase) registry.PhaseResult
 	// RecoverSupervisor only observes a durable exact-generation outcome. It must never send shutdown or replay hooks.
 	RecoverSupervisor func(context.Context, registry.ReleaseOperation) bool
+	// Notes are note codes for things the caller should know about a release
+	// that went on. Like a refusal reason, they travel only to stderr.
+	Notes []string
 }
 
 // Reason is a releaseReason code for a refused preflight gate. It travels only
-// to stderr; Code stays the contract value.
-type releaseExecutionError struct{ Code, Reason string }
+// to stderr; Code stays the contract value. Holder is the operation that holds
+// the reservation behind a reservation_held reason.
+type releaseExecutionError struct{ Code, Reason, Holder string }
 
 func (e *releaseExecutionError) Error() string { return e.Code }
 
 func releaseRefusal(code string) error { return &releaseExecutionError{Code: code} }
 
-// Reason codes for a refused release preflight. They are printed as
+func reservationRefusal(err error) error {
+	refusal := &releaseExecutionError{Code: "reservation_refused"}
+	var held *registry.ReservationError
+	if errors.As(err, &held) {
+		refusal.Reason, refusal.Holder = reasonReservationHeld, held.OperationID
+	}
+	return refusal
+}
+
+// Reason codes for a refused release. They are printed as
 // "gtl: release refused: <code>: <text>" and are stable for scripts; the texts
 // are fixed so they never carry a path, host, user or environment value.
+// reservation_held alone adds a value: the operation ID holding the target.
 const (
 	reasonDatabaseUnbound   = "database_unbound"
 	reasonPGEnvironment     = "pg_environment"
@@ -49,13 +63,31 @@ const (
 	reasonRemovalRefused    = "removal_refused"
 	reasonOperationChanged  = "operation_changed"
 	reasonAllocationChanged = "allocation_changed"
-	reasonManagedHosts      = "managed_hosts"
-	reasonHostsPrivilege    = "hosts_privilege"
 	reasonSupervisor        = "supervisor"
 	reasonManagedDev        = "managed_dev"
 	reasonCancelled         = "cancelled"
 	reasonUnconfigured      = "unconfigured"
+	reasonReservationHeld   = "reservation_held"
 )
+
+// Note codes, printed as "gtl: release note: <code>: <text>" under the same rules.
+const (
+	noteHostsPrivilege = "hosts_privilege"
+	noteManagedHosts   = "managed_hosts"
+	noteSuperseded     = "superseded"
+)
+
+var releaseNoteText = map[string]string{
+	noteHostsPrivilege: "editing /etc/hosts needs administrator privilege, so the worktree's managed entry was left in place; the next gtl serve hosts sync removes it",
+	noteManagedHosts:   "the managed /etc/hosts entries could not be checked or updated, so the worktree's entry may remain; the next successful gtl serve hosts sync removes it",
+	noteSuperseded:     "this release replaced an earlier operation for the same worktree that had not cleaned anything up",
+}
+
+func writeReleaseNotes(w io.Writer, executor *releaseExecutor) {
+	for _, note := range executor.Notes {
+		_, _ = fmt.Fprintf(w, "gtl: release note: %s: %s\n", note, releaseNoteText[note])
+	}
+}
 
 var releaseReasonText = map[string]string{
 	reasonDatabaseUnbound:   "database.host, database.port or database.user is unset and the creation defaults cannot be stated for this PostgreSQL client; set them in .treeline.yml",
@@ -67,12 +99,11 @@ var releaseReasonText = map[string]string{
 	reasonRemovalRefused:    "the worktree cannot be removed as requested",
 	reasonOperationChanged:  "the retained operation changed during this run",
 	reasonAllocationChanged: "the allocation or other worktrees' databases could not be confirmed",
-	reasonManagedHosts:      "the managed hosts entries or router domain changed or could not be read",
-	reasonHostsPrivilege:    "updating the managed hosts entries needs administrator privilege",
 	reasonSupervisor:        "the dev server supervisor is still running or could not be verified",
 	reasonManagedDev:        "the managed development release checks refused the target",
 	reasonCancelled:         "the request was cancelled",
 	reasonUnconfigured:      "this release executor is missing a required component",
+	reasonReservationHeld:   "an unfinished release that may have cleaned something up holds this worktree; run gtl release status or gtl release resume with operation",
 }
 
 // databaseCleanupReason names a refused checked-cleanup plan.
@@ -92,14 +123,17 @@ func databaseCleanupReason(err error) string {
 func printReleaseReason(w io.Writer, err error) {
 	var refusal *releaseExecutionError
 	if errors.As(err, &refusal) && refusal.Reason != "" {
-		writeReleaseReason(w, refusal.Reason)
+		writeReleaseReason(w, refusal.Reason, refusal.Holder)
 	}
 }
 
-func writeReleaseReason(w io.Writer, reason string) {
+func writeReleaseReason(w io.Writer, reason, holder string) {
 	text, ok := releaseReasonText[reason]
 	if !ok {
 		return
+	}
+	if holder != "" {
+		text += " " + holder
 	}
 	_, _ = fmt.Fprintf(w, "gtl: release refused: %s: %s\n", reason, text)
 }
@@ -156,12 +190,16 @@ func (e *releaseExecutor) run(ctx context.Context, intent registry.ReleaseReques
 		if resume {
 			return nil, releaseRefusal("not_found")
 		}
-		if err := e.Registry.CheckReleaseReservations([]string{intent.Target.Path}); err != nil {
-			return nil, releaseRefusal("reservation_refused")
+		superseded, err := e.Registry.CheckNewRelease(intent.Target.Path)
+		if err != nil {
+			return nil, reservationRefusal(err)
 		}
 		prepared, _, err := e.Registry.PrepareRelease(intent)
 		if err != nil {
 			return nil, releaseRefusal("prepare_refused")
+		}
+		if len(superseded) > 0 {
+			e.Notes = append(e.Notes, noteSuperseded)
 		}
 		op = &prepared
 	}
