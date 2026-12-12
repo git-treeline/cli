@@ -231,6 +231,37 @@ func TestStartAfterRestart(t *testing.T) {
 			t.Fatal("nuke left the server running")
 		}
 	})
+	step("nuke with reused pids", func(t *testing.T) {
+		crash(t)
+		other := exec.Command("sleep", "60")
+		other.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := other.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
+		before := time.Now().Add(-time.Hour)
+		for _, path := range []string{supervisorPIDPath(socket), childPIDPath(socket)} {
+			if err := os.WriteFile(path, []byte(strconv.Itoa(other.Process.Pid)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(path, before, before); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, err := run("nuke", "--force")
+		if err != nil || !strings.Contains(out, fmt.Sprintf("Left pid %d running", other.Process.Pid)) {
+			t.Fatalf("nuke: %v\n%s", err, out)
+		}
+		// A killed child stays visible until it is waited for, so ask its state.
+		if state, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(other.Process.Pid)).Output(); err != nil || strings.HasPrefix(strings.TrimSpace(string(state)), "Z") {
+			t.Fatalf("nuke killed a process that only reuses the number: %q %v", state, err)
+		}
+		for _, path := range []string{socket, supervisorPIDPath(socket), childPIDPath(socket)} {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				t.Fatalf("%s was kept: %v", path, err)
+			}
+		}
+	})
 	step("server outlives its supervisor", func(t *testing.T) {
 		server := serverPID(t)
 		kill(t, supervisorPID(t))
@@ -267,11 +298,26 @@ func TestStartAfterRestart(t *testing.T) {
 		if supervisorPID(t) != supervisor || serverPID(t) != server {
 			t.Fatal("a second server was started")
 		}
-		out := refused(t, "gtl has lost its record of it", "stop", "--kill")
-		if !strings.Contains(out, "lsof -t "+socket) {
-			t.Fatalf("no way out is named:\n%s", out)
+		// Follow the printed commands, as a person would.
+		follow := func(out string, pid int) {
+			t.Helper()
+			command := regexp.MustCompile(`'(kill [^']+)'`).FindStringSubmatch(out)
+			if command == nil {
+				t.Fatalf("no way out is named:\n%s", out)
+			}
+			if out, err := exec.Command("sh", "-c", command[1]).CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v\n%s", command[1], err, out)
+			}
+			if !waitFor(5*time.Second, func() bool { return !alive(pid) }) {
+				t.Fatalf("%s left pid %d running", command[1], pid)
+			}
 		}
-		kill(t, supervisor, server)
+		out := refused(t, "gtl has lost its record of it", "stop", "--kill")
+		if !strings.Contains(out, "kill -9 $(lsof -t "+socket+")") {
+			t.Fatalf("unexpected command:\n%s", out)
+		}
+		follow(out, supervisor)
+		follow(refused(t, "without its supervisor", "stop", "--kill"), server)
 	})
 	step("living supervisor whose socket is gone", func(t *testing.T) {
 		supervisor := supervisorPID(t)

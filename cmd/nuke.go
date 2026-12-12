@@ -185,8 +185,8 @@ func executeNukePlanWith(plan nukePlan, holder func(int) (int, string), kill fun
 
 	// Phase 3: clear any leftover supervisor sockets / pid files.
 	for _, sock := range plan.sockets {
-		// forceKillSupervisor SIGKILLs a hung supervisor and removes its socket
-		// + pid file; the explicit removes below cover the not-running case.
+		// forceKillSupervisor SIGKILLs a hung supervisor, if the recorded pid is
+		// still its own, and removes its socket + pid file; the explicit removes below cover the not-running case.
 		_, _ = forceKillSupervisor(sock)
 		_ = os.Remove(sock)
 		_ = os.Remove(supervisor.PidPath(sock))

@@ -617,7 +617,7 @@ supervisor entirely.`,
 					}
 				}
 				if killed, killErr := forceKillSupervisor(sockPath); killed {
-					fmt.Println("Supervisor force-killed (was unresponsive).")
+					fmt.Println("Supervisor did not answer; cleaned up after it.")
 					return nil
 				} else if killErr != nil {
 					return cliErr(cmd, &CliError{
@@ -1007,26 +1007,45 @@ func promptRunningElsewhere(reader io.Reader) runningAction {
 	}
 }
 
-// forceKillSupervisor reads the supervisor's PID file and SIGKILLs the
-// process, then cleans up the socket and PID files. Used as a fallback when
-// the supervisor is alive enough to hold the socket but too hung to respond.
-// Returns (true, nil) on success, (false, nil) if no PID file exists,
-// (false, err) if the kill fails.
+// readPIDFile returns the number in a supervisor sidecar and when it was
+// written. pid is 0 when the content cannot name a process that may be killed.
+func readPIDFile(path string) (pid int, written time.Time, err error) {
+	data, err := supervisor.ReadStateFile(path)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 1 {
+		return 0, time.Time{}, nil
+	}
+	return pid, info.ModTime(), nil
+}
+
+// forceKillSupervisor SIGKILLs the supervisor named by the PID file and cleans
+// up its socket and PID files. Used as a fallback when the supervisor is alive
+// enough to hold the socket but too hung to respond. The number may have passed
+// to another process since it was written; that one is left alone and only the
+// files are removed. Returns (true, nil) once cleaned up, (false, nil) if no PID
+// file exists, (false, err) if the kill fails.
 func forceKillSupervisor(sockPath string) (bool, error) {
 	pidPath := supervisor.PidPath(sockPath)
-	data, err := supervisor.ReadStateFile(pidPath)
-	if os.IsNotExist(err) {
+	pid, written, err := readPIDFile(pidPath)
+	if os.IsNotExist(err) || err == nil && pid == 0 {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 1 {
-		return false, nil
-	}
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-		return false, err
+	if process.IsRecorded(pid, written) {
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+			return false, err
+		}
+	} else if process.Alive(pid) {
+		fmt.Fprintln(os.Stderr, style.Warnf("Left pid %d running: it was recorded as a supervisor, but nothing shows that it still is gtl's.", pid))
 	}
 	// Killing only the supervisor orphans the child process group, which keeps
 	// holding the port with every handle erased. Reap the whole group via the
@@ -1039,22 +1058,27 @@ func forceKillSupervisor(sockPath string) (bool, error) {
 
 // reapChildGroup reads the child pgid sidecar written by the supervisor and
 // SIGKILLs the entire process group so an orphaned dev server can't keep
-// holding the port. It is deliberately defensive: a missing or garbage file,
-// or a pgid that could target the session/init, is a no-op.
+// holding the port. A missing or garbage file is a no-op, and a group that is
+// not shown to be the recorded one is left alone.
 func reapChildGroup(sockPath string) {
 	childPidPath := supervisor.ChildPidPath(sockPath)
-	data, err := supervisor.ReadStateFile(childPidPath)
+	pgid, written, err := readPIDFile(childPidPath)
 	if err != nil {
 		return
 	}
-	defer func() { _ = os.Remove(childPidPath) }()
-	pgid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pgid <= 1 {
+	switch {
+	case pgid == 0 || syscall.Kill(-pgid, 0) == syscall.ESRCH:
+	case process.IsRecorded(pgid, written):
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	case supervisor.SurvivingChild(sockPath) != 0:
+		// Its leader is gone, so nothing tells when it began. The file stays:
+		// the next start needs it to see that a server may still be running.
+		fmt.Fprintln(os.Stderr, style.Warnf("Left process group %d running: it may be this worktree's server, but gtl cannot be sure. If it is, stop it with 'kill -- -%d'.", pgid, pgid))
 		return
+	default:
+		fmt.Fprintln(os.Stderr, style.Warnf("Left process group %d running: its number was this worktree's server's, but it began later.", pgid))
 	}
-	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-		return
-	}
+	_ = os.Remove(childPidPath)
 }
 
 // stopOtherSupervisor shuts the existing supervisor down and waits for its
