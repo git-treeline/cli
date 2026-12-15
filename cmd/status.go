@@ -453,7 +453,7 @@ func renderRedisCapacity(reg *registry.Registry) {
 		fmt.Printf("      db%d: %s\n", db, strings.Join(names, ", "))
 	}
 	fmt.Println("  Fix: raise `databases` in redis.conf + `gtl config set redis.databases <N>`,")
-	fmt.Println("       or `gtl config set redis.strategy prefixed`, then `gtl reallocate --all-registry --apply`.")
+	fmt.Println("       or `gtl release` worktrees you no longer use, then `gtl reallocate --all-registry --apply`.")
 }
 
 // redisEndpointDisplay is the Redis endpoint as status may print it; see
