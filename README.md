@@ -1012,7 +1012,7 @@ redis:
   strategy: database
 ```
 
-The project's declaration overrides the user config for that project's worktrees. Under `prefixed`, the app has to apply `{redis_prefix}` to its own keys; `{redis_url}` alone points every worktree at DB 0. If the app reads only `{redis_url}`, declare `database`.
+The project's declaration overrides the user config for that project's worktrees. Under `prefixed`, the app has to apply `{redis_prefix}` to its own keys; `{redis_url}` alone points every worktree at DB 0. If the app reads only `{redis_url}`, declare `database`. `gtl doctor` warns when a project maps `{redis_url}` under `prefixed` and maps `{redis_prefix}` nowhere in `env`.
 
 Under `database`, `{redis_prefix}` is empty, so a project that declares `database` cannot use that token in `env` — setup rejects it. A Redis DB does not scope pub/sub channels; namespace those with `{project}` and `{worktree}`. A main worktree uses DB 0 unless its project declares `database`, which gives it its own DB like any other worktree; the user config's strategy alone leaves it on DB 0.
 

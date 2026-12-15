@@ -266,6 +266,11 @@ func doctorConfig(pc *config.ProjectConfig, det *detect.Result, absPath string) 
 			}
 		}
 	}
+
+	if doctor.RedisUnisolated(pc.EnvTemplate(), pc.RedisStrategy(), config.LoadUserConfig("").RedisStrategy()) {
+		doctorLine("redis isolation", "⚠ env maps {redis_url} under the prefixed strategy but not {redis_prefix}, so every worktree shares DB 0")
+		fmt.Println("  fix: declare `redis: strategy: database` in .treeline.yml, or map {redis_prefix} in env and apply it to the app's keys")
+	}
 }
 
 func doctorPortConfig() {

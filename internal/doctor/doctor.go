@@ -8,6 +8,7 @@ package doctor
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/git-treeline/cli/internal/allocator"
 	"github.com/git-treeline/cli/internal/service"
@@ -24,6 +25,28 @@ func ClassifyPortConfig(base, routerPort int) string {
 		return "common_dev_port"
 	}
 	return ""
+}
+
+// RedisUnisolated reports whether a project's worktrees share Redis db0 with
+// nothing separating them: env maps {redis_url}, the effective strategy (the
+// project's declaration, else the user's) is prefixed, and no env value
+// carries {redis_prefix} for the app to apply.
+func RedisUnisolated(env map[string]string, projectStrategy, userStrategy string) bool {
+	strategy := projectStrategy
+	if strategy == "" {
+		strategy = userStrategy
+	}
+	if strategy != "prefixed" {
+		return false
+	}
+	mapsURL := false
+	for _, v := range env {
+		if strings.Contains(v, "{redis_prefix}") {
+			return false
+		}
+		mapsURL = mapsURL || strings.Contains(v, "{redis_url}")
+	}
+	return mapsURL
 }
 
 // FlowStep is one broken link in the request chain: what failed, why, and the

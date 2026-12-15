@@ -339,3 +339,32 @@ func TestPlanAutoFix_DedupesMultipleSignals(t *testing.T) {
 		t.Errorf("expected serve restart once, got %d in %+v", count, plan)
 	}
 }
+
+func TestRedisUnisolated(t *testing.T) {
+	url := map[string]string{"REDIS_URL": "{redis_url}"}
+	both := map[string]string{"REDIS_URL": "{redis_url}", "REDIS_PREFIX": "{redis_prefix}"}
+	cases := []struct {
+		name            string
+		env             map[string]string
+		projectStrategy string
+		userStrategy    string
+		want            bool
+	}{
+		{"url without prefix under user prefixed", url, "", "prefixed", true},
+		{"url without prefix, project declares prefixed", url, "prefixed", "database", true},
+		{"url embedded in a larger value", map[string]string{"SIDEKIQ": "url={redis_url}"}, "", "prefixed", true},
+		{"prefix mapped alongside the url", both, "", "prefixed", false},
+		{"prefix in another value", map[string]string{"REDIS_URL": "{redis_url}", "CACHE_NS": "app:{redis_prefix}"}, "", "prefixed", false},
+		{"project declares database", url, "database", "prefixed", false},
+		{"user database without a declaration", url, "", "database", false},
+		{"no redis_url mapped", map[string]string{"PORT": "{port}"}, "", "prefixed", false},
+		{"no env", nil, "", "prefixed", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RedisUnisolated(tc.env, tc.projectStrategy, tc.userStrategy); got != tc.want {
+				t.Errorf("RedisUnisolated = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
