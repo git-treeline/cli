@@ -245,7 +245,7 @@ func (al *Allocator) Allocate(worktreePath, worktreeName string, mainWorktree bo
 	} else if existing, err := al.reuseExisting(worktreePath, worktreeName, mainWorktree, b, devPolicy); err != nil {
 		return nil, err
 	} else if existing != nil {
-		return al.requireRedisDatabase(existing, mainWorktree, devPolicy)
+		return al.requireRedisDatabase(existing, devPolicy)
 	}
 	if al.ReuseOnly {
 		return nil, fmt.Errorf("retained allocation cannot be reused without resource changes")
@@ -421,8 +421,10 @@ func (al *Allocator) allocateMain(worktreePath, worktreeName, branch string) (*A
 	// real allocation — so the read of used ports, the choice, and the write are
 	// one atomic transaction and two concurrent main-repo setups can't pick the
 	// same block from a stale snapshot — and against the current snapshot for a
-	// dry-run preview, which never persists. Main worktrees own Redis db0, so no
-	// Redis DB is allocated here.
+	// dry-run preview, which never persists. A main worktree stays on Redis db0
+	// unless its project declares `redis.strategy: database`; the user strategy
+	// alone does not move it, since it cannot know whether the app applies a
+	// prefix.
 	build := func(used registry.UsedResources) (*Allocation, error) {
 		var ports []int
 		var policy *devresources.Policy
@@ -486,12 +488,17 @@ func (al *Allocator) allocateMain(worktreePath, worktreeName, branch string) (*A
 			if err := ValidateManagedDevResourceBinding(config.LoadProjectConfigReadOnlyQuiet(al.ProjectConfig.ProjectRoot), allocation.ToRegistryEntry()); err != nil {
 				return nil, err
 			}
+		} else if al.ProjectConfig.RedisStrategy() == "database" {
+			var err error
+			if allocation.RedisDB, err = al.nextAvailableRedisDBFrom(used.RedisDbs); err != nil {
+				return nil, err
+			}
 		}
 		return allocation, nil
 	}
 
 	if al.DryRun {
-		return build(registry.UsedResources{Ports: al.Registry.UsedPorts()})
+		return build(registry.UsedResources{Ports: al.Registry.UsedPorts(), RedisDbs: al.Registry.UsedRedisDbs()})
 	}
 
 	var alloc *Allocation
@@ -844,16 +851,18 @@ func (al *Allocator) redisStrategy() string {
 // it is left as it is.
 //
 // It only ever adds isolation. An allocation that holds a database keeps it
-// whatever the strategy. Main worktrees own db0, and app-managed dev
-// allocations are bound to their prefix by policy, so both are left alone.
+// whatever the strategy. A main worktree moves too: its app runs the same
+// workers, and on db0 they would share a queue with every other project's main
+// checkout. App-managed dev allocations are bound to their prefix by policy,
+// so they are left alone.
 //
 // The move is not undone if the caller then fails. The registry is written
 // before the env file, so a failure in between leaves the worktree holding a
 // database its REDIS_URL does not point at yet: a reserved slot, corrected by
 // the next successful setup. Freeing it instead would risk the one thing this
 // exists to prevent, two worktrees on one database.
-func (al *Allocator) requireRedisDatabase(alloc *Allocation, mainWorktree bool, devPolicy *devresources.Policy) (*Allocation, error) {
-	if devPolicy != nil || mainWorktree || alloc.MainWorktree || alloc.RedisDB > 0 || al.ProjectConfig.RedisStrategy() != "database" {
+func (al *Allocator) requireRedisDatabase(alloc *Allocation, devPolicy *devresources.Policy) (*Allocation, error) {
+	if devPolicy != nil || alloc.RedisDB > 0 || al.ProjectConfig.RedisStrategy() != "database" {
 		return alloc, nil
 	}
 	if al.ReuseOnly {

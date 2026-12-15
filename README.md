@@ -996,7 +996,7 @@ If your project uses Redis, Treeline can assign each worktree its own namespace 
 
 **Database**: Each worktree gets its own Redis DB number (1 to `databases`-1). Use this if your app doesn't support key prefixing (e.g. Sidekiq, which discourages namespacing).
 
-Slot capacity comes from your Redis `databases` directive (stock Redis is 16 → indices 0–15, so 15 usable worktree slots; db0 is reserved for the main worktree). When every slot is taken, `gtl new` fails with an explicit error rather than silently sharing a database — and `gtl status` flags any worktrees that already share a DB. To grow the pool, raise `databases` in `redis.conf`, restart Redis, then mirror the value so Treeline can use the new slots:
+Slot capacity comes from your Redis `databases` directive (stock Redis is 16 → indices 0–15, so 15 usable worktree slots; db0 is never assigned). When every slot is taken, `gtl new` fails with an explicit error rather than silently sharing a database — and `gtl status` flags any worktrees that already share a DB. To grow the pool, raise `databases` in `redis.conf`, restart Redis, then mirror the value so Treeline can use the new slots:
 
 ```
 gtl config set redis.databases 64
@@ -1014,9 +1014,9 @@ redis:
 
 The project's declaration overrides the user config for that project's worktrees. Under `prefixed`, the app has to apply `{redis_prefix}` to its own keys; `{redis_url}` alone points every worktree at DB 0. If the app reads only `{redis_url}`, declare `database`.
 
-Under `database`, `{redis_prefix}` is empty, so a project that declares `database` cannot use that token in `env` — setup rejects it. A Redis DB does not scope pub/sub channels; namespace those with `{project}` and `{worktree}`. Main worktrees always use DB 0, whatever the strategy.
+Under `database`, `{redis_prefix}` is empty, so a project that declares `database` cannot use that token in `env` — setup rejects it. A Redis DB does not scope pub/sub channels; namespace those with `{project}` and `{worktree}`. A main worktree uses DB 0 unless its project declares `database`, which gives it its own DB like any other worktree; the user config's strategy alone leaves it on DB 0.
 
-A worktree allocated before its project declared `database` holds a prefix and still shares DB 0. Its next `gtl setup` (or `gtl reallocate --apply`) moves it onto its own DB, keeps its ports and databases, and rewrites the env file; restart its dev server and workers to pick up the new `REDIS_URL`. `gtl switch` runs the same step. `gtl start`, `gtl restart`, `gtl env sync` and `gtl refresh` do not: they render the env file from the allocation as stored, so run `gtl setup` once in each existing worktree.
+A worktree allocated before its project declared `database` holds a prefix (or, for a main worktree, nothing) and still shares DB 0. Its next `gtl setup` (or `gtl reallocate --apply`) moves it onto its own DB, keeps its ports and databases, and rewrites the env file; restart its dev server and workers to pick up the new `REDIS_URL`. `gtl switch` runs the same step. `gtl start`, `gtl restart`, `gtl env sync` and `gtl refresh` do not: they render the env file from the allocation as stored, so run `gtl setup` once in each existing worktree.
 
 The declaration is read from the worktree's own `.treeline.yml`, so a worktree on a branch that predates it is not moved until that branch has it — merge or rebase first. If the pool is full, that setup fails with the same explicit error as `gtl new` until a slot is freed. If setup fails after the move, the DB stays reserved for the worktree; whatever next renders its env file — `gtl setup`, or `gtl start`, `gtl restart` and `gtl env sync` — writes the new `REDIS_URL`, and anything started before that needs a restart.
 

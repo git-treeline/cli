@@ -176,7 +176,7 @@ func TestReuse_ARunThatLosesTheRaceAdoptsTheAssignedDatabase(t *testing.T) {
 		t.Fatalf("fixture: the first run should move the worktree to db 1, got %+v (%v)", winner, err)
 	}
 
-	loser, err := al.requireRedisDatabase(stale, false, nil)
+	loser, err := al.requireRedisDatabase(stale, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,34 +210,139 @@ func TestReuse_PrefixedStrategyKeepsAnExistingDatabase(t *testing.T) {
 	}
 }
 
-func TestReuse_MainWorktreeKeepsDatabaseZero(t *testing.T) {
-	for _, flagged := range []bool{true, false} {
-		name := "flagged main_worktree"
-		if !flagged {
-			name = "older allocation without the flag"
-		}
-		t.Run(name, func(t *testing.T) {
-			al, reg := redisDBAllocator(t, `,"strategy":"prefixed"`)
+// A main checkout of a project that declares `database` gets its own number
+// like any other worktree: two Sidekiq projects whose main checkouts shared
+// db0 would still run each other's jobs. Without the declaration it stays on
+// db0, also when the user strategy is `database`.
+func TestAllocate_MainWorktreeRedisDatabase(t *testing.T) {
+	cases := []struct {
+		name     string
+		user     string
+		declared string
+		wantDB   int
+	}{
+		{"project database over user prefixed", "prefixed", "database", 1},
+		{"project database over user database", "database", "database", 1},
+		{"user database without a declaration", "database", "", 0},
+		{"project prefixed over user database", "database", "prefixed", 0},
+		{"no declaration, user prefixed", "prefixed", "", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			al, reg := redisDBAllocator(t, `,"strategy":"`+tc.user+`"`)
+			if tc.declared != "" {
+				declareRedisStrategy(al, tc.declared)
+			}
 			al.PortFree = func(int) bool { return true }
-			if _, err := al.Allocate("/wt/main", "main", true); err != nil {
+
+			got, err := al.Allocate("/wt/main", "main", true)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if !flagged {
+			if got.RedisDB != tc.wantDB || got.RedisPrefix != "" || got.RedisMoved {
+				t.Errorf("expected db %d, no prefix and no move, got db=%d prefix=%q moved=%v", tc.wantDB, got.RedisDB, got.RedisPrefix, got.RedisMoved)
+			}
+			db, has := reg.Find("/wt/main")["redis_db"].(float64)
+			if tc.wantDB == 0 && has {
+				t.Errorf("the registry entry must not hold a database, got %v", db)
+			}
+			if tc.wantDB > 0 && int(db) != tc.wantDB {
+				t.Errorf("the registry entry should hold db %d, got %v", tc.wantDB, db)
+			}
+		})
+	}
+}
+
+func TestAllocate_MainWorktreeDryRunAndExhaustedPool(t *testing.T) {
+	t.Run("dry run previews the database without writing", func(t *testing.T) {
+		al, reg := redisDBAllocator(t, `,"strategy":"prefixed"`)
+		seedRedisDBs(t, reg, 2)
+		before, err := os.ReadFile(reg.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		declareRedisStrategy(al, "database")
+		al.PortFree = func(int) bool { return true }
+		al.DryRun = true
+
+		got, err := al.Allocate("/wt/main", "main", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.RedisDB != 3 {
+			t.Errorf("a dry run should preview db 3, got %d", got.RedisDB)
+		}
+		after, err := os.ReadFile(reg.Path)
+		if err != nil || string(before) != string(after) {
+			t.Fatal("a dry run changed the registry", err)
+		}
+	})
+
+	t.Run("a full pool fails loud", func(t *testing.T) {
+		al, reg := redisDBAllocator(t, `,"strategy":"prefixed"`)
+		seedRedisDBs(t, reg, 15)
+		declareRedisStrategy(al, "database")
+		al.PortFree = func(int) bool { return true }
+
+		if _, err := al.Allocate("/wt/main", "main", true); err == nil || !strings.Contains(err.Error(), "no free Redis database") {
+			t.Fatalf("expected the pool-exhausted error, got %v", err)
+		}
+		if reg.Find("/wt/main") != nil {
+			t.Error("a failed allocation must not write the main worktree's entry")
+		}
+	})
+}
+
+// An existing main checkout takes the same move as any other worktree when
+// its project declares `database`, including an entry written before the
+// main_worktree flag existed. Without the declaration it keeps db0.
+func TestReuse_MainWorktreeRedisDatabase(t *testing.T) {
+	cases := []struct {
+		name     string
+		flagged  bool
+		user     string
+		declared string
+		wantDB   int
+	}{
+		{"declared, flagged main_worktree", true, "prefixed", "database", 1},
+		{"declared, older allocation without the flag", false, "prefixed", "database", 1},
+		{"user database without a declaration", true, "database", "", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			al, reg := redisDBAllocator(t, `,"strategy":"prefixed"`)
+			al.PortFree = func(int) bool { return true }
+			first, err := al.Allocate("/wt/main", "main", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.flagged {
 				if err := reg.UpdateField("/wt/main", "main_worktree", ""); err != nil {
 					t.Fatal(err)
 				}
 			}
 
-			declareRedisStrategy(al, "database")
+			user, _ := redisDBAllocator(t, `,"strategy":"`+tc.user+`"`)
+			al.UserConfig = user.UserConfig
+			if tc.declared != "" {
+				declareRedisStrategy(al, tc.declared)
+			}
 			got, err := al.Allocate("/wt/main", "main", true)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.RedisDB != 0 || got.RedisMoved {
-				t.Errorf("the main worktree owns db0, got db=%d moved=%v", got.RedisDB, got.RedisMoved)
+			if !got.Reused || got.Port != first.Port {
+				t.Errorf("expected the allocation reused on port %d, got Reused=%v port=%d", first.Port, got.Reused, got.Port)
 			}
-			if _, has := reg.Find("/wt/main")["redis_db"].(float64); has {
-				t.Error("the main worktree's registry entry must not gain a database")
+			if got.RedisDB != tc.wantDB || got.RedisMoved != (tc.wantDB > 0) {
+				t.Errorf("expected db %d (moved=%v), got db=%d moved=%v", tc.wantDB, tc.wantDB > 0, got.RedisDB, got.RedisMoved)
+			}
+			db, has := reg.Find("/wt/main")["redis_db"].(float64)
+			if tc.wantDB == 0 && has {
+				t.Errorf("the registry entry must not gain a database, got %v", db)
+			}
+			if tc.wantDB > 0 && int(db) != tc.wantDB {
+				t.Errorf("the registry entry should hold db %d, got %v", tc.wantDB, db)
 			}
 		})
 	}
