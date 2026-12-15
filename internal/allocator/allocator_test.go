@@ -566,10 +566,15 @@ func TestAllocate_RedisExhaustedFailsLoud(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected exhaustion error when all 15 DB slots are taken, got nil (silent collision)")
 	}
-	for _, want := range []string{"redis.databases", "prefixed"} {
+	for _, want := range []string{"redis.databases", "gtl release"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error should mention %q remedy; got: %v", want, err)
 		}
+	}
+	// Switching to prefixes breaks any app that cannot prefix its keys, such
+	// as one running Sidekiq, so the error does not offer it.
+	if strings.Contains(err.Error(), "redis.strategy prefixed") {
+		t.Errorf("error should not suggest the prefixed strategy; got: %v", err)
 	}
 }
 

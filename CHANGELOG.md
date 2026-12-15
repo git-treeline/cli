@@ -1,6 +1,7 @@
 ## [Unreleased]
 
 - **A main checkout honors its project's `redis.strategy: database`.** Main worktrees stayed on DB 0 whatever the strategy, so the main checkouts of two Sidekiq projects still shared a queue and each one's worker ran the other's jobs. When `.treeline.yml` declares `database`, a new main allocation takes its own DB, and an existing one is moved onto one at its next `gtl setup` or `gtl reallocate --apply`, the same way feature worktrees are: ports and databases kept, the env file rewritten, a restart notice, `redis_moved` in the MCP result, and the pool-exhausted error when no DB is free. Without the declaration main worktrees stay on DB 0, also when the user config's strategy is `database`.
+- **The pool-exhausted error no longer suggests `gtl config set redis.strategy prefixed`.** Under that strategy every worktree shares DB 0, which breaks any app that cannot prefix its keys. The error now offers growing the pool or releasing worktrees you no longer use, whoever chose the strategy.
 
 ## [0.62.0]
 

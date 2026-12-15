@@ -386,12 +386,11 @@ func TestReuse_ExhaustedPoolFailsLoudAndWritesNothing(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an exhaustion error, got nil (the worktree would stay on the shared db0 without a word)")
 	}
-	for _, want := range []string{"redis.databases", "gtl release", ".treeline.yml"} {
+	for _, want := range []string{"redis.databases", "gtl release"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error should mention %q; got: %v", want, err)
 		}
 	}
-	// The user-level way out does not apply to a project that declares its own.
 	if strings.Contains(err.Error(), "redis.strategy prefixed") {
 		t.Errorf("error should not suggest a user setting the project overrides; got: %v", err)
 	}

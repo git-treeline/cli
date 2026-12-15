@@ -917,23 +917,12 @@ func (al *Allocator) nextAvailableRedisDBFrom(usedDbs []int) (int, error) {
 }
 
 // redisExhaustedError explains that the "database" strategy has run out of
-// Redis slots and points at the durable fixes. Growing the pool always works.
-// The other way out depends on who chose the strategy: a user can switch the
-// machine to key prefixes, but a project that declares "database" is not
-// governed by that setting, so its way out is to free slots. A real setup has
-// already pruned allocations whose directory is gone (a dry run has not), so
-// that means releasing worktrees that still exist.
+// Redis slots and points at the two fixes that keep every worktree isolated:
+// grow the pool, or free slots. A real setup has already pruned allocations
+// whose directory is gone (a dry run has not), so freeing means releasing
+// worktrees that still exist. It does not offer the prefixed strategy: that
+// breaks every app that cannot prefix its keys, such as one running Sidekiq.
 func (al *Allocator) redisExhaustedError(capacity, used int) error {
-	alternative := "    • Switch to key-prefix isolation (no database ceiling):\n" +
-		"        gtl config set redis.strategy prefixed\n" +
-		"        gtl reallocate --all-registry --apply"
-	if al.ProjectConfig.RedisStrategy() == "database" {
-		alternative = "    • Free slots — " + config.ProjectConfigFile + " sets `redis.strategy: database`, so this\n" +
-			"      project cannot fall back to key prefixes. Release worktrees you no\n" +
-			"      longer use (`gtl status` lists which hold a Redis DB):\n" +
-			"        gtl release <path>\n" +
-			"        gtl prune --merged"
-	}
 	return fmt.Errorf(
 		"no free Redis database: all %d slot(s) on %s are in use (%d worktree(s) allocated)\n\n"+
 			"  The \"database\" strategy isolates each worktree onto its own Redis DB, but\n"+
@@ -941,8 +930,11 @@ func (al *Allocator) redisExhaustedError(capacity, used int) error {
 			"    • Grow the pool — raise `databases` in redis.conf, restart Redis, then:\n"+
 			"        gtl config set redis.databases <N>\n"+
 			"        gtl reallocate --all-registry --apply\n\n"+
-			"%s",
-		capacity-1, config.RedisEndpointDisplay(al.UserConfig.RedisURL()), used, capacity, capacity-1, alternative)
+			"    • Free slots: release worktrees you no longer use (`gtl status` lists\n"+
+			"      which hold a Redis DB):\n"+
+			"        gtl release <path>\n"+
+			"        gtl prune --merged",
+		capacity-1, config.RedisEndpointDisplay(al.UserConfig.RedisURL()), used, capacity, capacity-1)
 }
 
 var sanitizeRe = regexp.MustCompile(`[^a-zA-Z0-9_]`)
