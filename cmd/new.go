@@ -54,7 +54,8 @@ var newCmd = &cobra.Command{
 and run setup commands. Combines 'git worktree add' with 'gtl setup' in one step.
 
 If the branch already exists locally or on origin, it is checked out.
-Otherwise a new branch is created from --base (or the current branch).
+Otherwise a new branch is created from --base, else worktree_base or merge_target
+from .treeline.yml, else the current branch.
 
 With --allocate-only, the destination must be new and .treeline.yml must exist.
 Resource metadata is enrolled during creation. Complete setup with
@@ -308,14 +309,17 @@ func printNewDryRun(branch, mainRepo string, pc *config.ProjectConfig, uc *confi
 }
 
 // resolveBase picks the base branch for a new worktree: an explicit --base
-// wins, then the repo's worktree_base config, then the current branch, then
-// "main" as a last resort.
+// wins, then the repo's worktree_base config, then its merge_target config,
+// then the current branch, then "main" as a last resort.
 func resolveBase(pc *config.ProjectConfig) string {
 	if newBase != "" {
 		return newBase
 	}
 	if wb := pc.WorktreeBase(); wb != "" {
 		return wb
+	}
+	if mt := pc.MergeTarget(); mt != "" {
+		return mt
 	}
 	if cb := worktree.CurrentBranch("."); cb != "" {
 		return cb

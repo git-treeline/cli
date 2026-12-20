@@ -870,7 +870,7 @@ See [Framework examples](#framework-examples) for complete examples. Available f
 | Field | Description |
 |---|---|
 | `project` | Project name (defaults to directory name). Once allocated, renaming triggers drift detection — see below |
-| `merge_target` | Branch that `prune --merged` checks against (auto-detected if omitted) |
+| `merge_target` | Branch that `prune --merged` checks against (auto-detected if omitted); also the default base for `gtl new` when `worktree_base` is unset |
 | `port_count` | Number of contiguous ports per worktree (default: 1) |
 | `env_file` | Project-relative env file path (string shorthand, e.g. `.env.local`) — or map with `path` and `seed_from` when they differ. Absolute paths, `..` components, and symlinks escaping the project root are rejected |
 | `database.adapter` | `postgresql` or `sqlite` |
