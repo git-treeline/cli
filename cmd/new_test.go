@@ -10,6 +10,7 @@ import (
 
 	"github.com/git-treeline/cli/internal/config"
 	"github.com/git-treeline/cli/internal/setup"
+	"github.com/git-treeline/cli/internal/worktree"
 )
 
 func TestNewNoSetupDefersLegacyPostCheckoutHook(t *testing.T) {
@@ -267,5 +268,33 @@ func TestSetupHydrateSeam_WiredByCmd(t *testing.T) {
 	// fallback in every context.
 	if setup.HydrateTemplateFromSource == nil {
 		t.Fatal("setup.HydrateTemplateFromSource is not wired")
+	}
+}
+
+func TestResolveBase(t *testing.T) {
+	current := "main"
+	if cb := worktree.CurrentBranch("."); cb != "" {
+		current = cb
+	}
+	tests := []struct {
+		name string
+		flag string
+		data map[string]any
+		want string
+	}{
+		{"explicit --base wins", "release", map[string]any{"worktree_base": "develop", "merge_target": "staging"}, "release"},
+		{"worktree_base wins over merge_target", "", map[string]any{"worktree_base": "develop", "merge_target": "staging"}, "develop"},
+		{"merge_target alone", "", map[string]any{"merge_target": "staging"}, "staging"},
+		{"neither falls back to current branch or main", "", map[string]any{}, current},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			old := newBase
+			t.Cleanup(func() { newBase = old })
+			newBase = tt.flag
+			if got := resolveBase(&config.ProjectConfig{Data: tt.data}); got != tt.want {
+				t.Errorf("resolveBase() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

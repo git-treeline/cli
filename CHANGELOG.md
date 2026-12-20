@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- **`gtl new` branches from `merge_target` when no `worktree_base` is set.** Repos set up by `gtl init` or `gtl clone` only write `merge_target`, so new worktrees branched from whatever branch was checked out (or `main`). Resolution order is now: `--base` flag → `worktree_base` → `merge_target` → current branch → `main`. An explicit `worktree_base` still wins.
+
 ## [0.62.0]
 
 - **`gtl release PATH --archive` removes a whole worktree and can always be run again.** It stops the worktree's server, runs `pre_release`, deletes the folder, drops its databases (closing their connections), removes its hosts entry and its registration, runs `post_release` in the primary clone, and prints one JSON object. Everything that can refuse does so before anything is touched. After that nothing holds the worktree: a failed hook, database or hosts entry is a warning, and a run that was killed at any point is finished by running the command again. Missing config, worktrees gtl never registered, older registrations and unfinished `gtl release start` operations are no reason to refuse; unfinished operations for the path are removed with the registration. The existing flags, `gtl release inspect`/`start`/`status`/`resume` and their output are unchanged.
