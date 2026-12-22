@@ -243,3 +243,52 @@ func TestWriteTestDatabaseNote(t *testing.T) {
 		t.Fatal("note must not carry names")
 	}
 }
+
+// The engine's checked release keeps its request, phases and JSON exactly;
+// the test databases go after it completes, over the checked connection,
+// and leftovers become one stderr note.
+func TestPublicReleaseStart_DropsTestDatabasesAndNotesLeftovers(t *testing.T) {
+	commandLifecycleEnvironment(t)
+	root := commandLifecycleRoot(t)
+	reg := registry.New("")
+	entry := testDBAllocation(root, "feat")
+	entry["project"] = "lifecycle_fixture"
+	commandFreshEnrollment(t, reg, registry.TargetIdentity{Path: root, Directory: commandDirectoryIdentity(t, root)}, entry)
+	alloc, err := reg.FindForRelease(root)
+	if err != nil || alloc == nil {
+		t.Fatalf("allocation: %v", err)
+	}
+	intent := registry.ReleaseRequest{
+		OperationID:    "6b0f3e64-3c39-4c39-9a51-0d6c3c0f6d10",
+		Target:         registry.TargetIdentity{Path: root, Directory: commandDirectoryIdentity(t, root)},
+		Allocation:     registry.AllocationRef{Kind: "allocated", Generation: registry.GetString(alloc, "allocation_generation")},
+		RuntimeBinding: &registry.RuntimeBinding{Kind: "never_started"}, HooksDigest: strings.Repeat("0", 64),
+	}
+	executor := &releaseExecutor{
+		Registry: reg,
+		Acquire:  func(context.Context, []string) (*registry.LifecycleLocks, error) { return &registry.LifecycleLocks{}, nil },
+		Preflight: func(context.Context, registry.ReleaseOperation) (registry.PhaseResult, string) {
+			return registry.PhaseResult{State: "completed", Code: "ok"}, ""
+		},
+		RunPhase: func(context.Context, registry.ReleaseOperation, registry.ReleasePhase) registry.PhaseResult {
+			return registry.PhaseResult{State: "completed", Code: "ok"}
+		},
+	}
+	server := &recordingTestServer{listed: serverFixture, connected: map[string]bool{"app_development_feat_test_3": true}}
+	useTestServer(t, server)
+	factory := func(r *registry.Registry) (*releaseExecutor, error) { executor.Registry = r; return executor, nil }
+
+	status, stderr, err := executePublicReleaseStderr(t, newReleaseStartCommand(reg.Path, factory), publicRequestJSON(t, intent))
+	if err != nil || status.Outcome != "completed" {
+		t.Fatalf("status %+v err %v", status, err)
+	}
+	if !slices.Equal(server.dropped, []string{"app_development_feat_test", "app_development_feat_test-1", "app_development_feat_test_0"}) {
+		t.Fatalf("dropped %v", server.dropped)
+	}
+	if !slices.Equal(server.checked, []bool{true}) {
+		t.Fatalf("checked release must open the checked connection: %v", server.checked)
+	}
+	if stderr != "gtl: release note: test_databases: 1 not dropped\n" {
+		t.Fatalf("stderr %q", stderr)
+	}
+}
