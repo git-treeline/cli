@@ -7,6 +7,8 @@ import (
 	"io"
 	"reflect"
 
+	"github.com/git-treeline/cli/internal/config"
+	"github.com/git-treeline/cli/internal/format"
 	"github.com/git-treeline/cli/internal/registry"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -79,12 +81,24 @@ func newPublicReleaseCommand(registryPath string, factory releaseExecutorFactory
 			if executor == nil || executor.Registry == nil || executor.Registry.Path != reg.Path {
 				return writePublicReleaseStatus(cmd, response, "executor_unconfigured")
 			}
+			// The row and its config are read before the release retires them;
+			// a resume past retirement finds no row, leaving prune to recover.
+			row, _ := reg.FindForRelease(intent.Target.Path)
+			var settings *config.ProjectConfig
+			if row != nil {
+				settings = releaseConfigFor(row, reg.Allocations())
+			}
 			if resume {
 				_, err = executor.Resume(cmd.Context(), intent)
 			} else {
 				_, err = executor.Start(cmd.Context(), intent)
 			}
+			var leftovers format.TestDatabaseDrop
+			if done, _ := reg.GetRelease(response.OperationID); err == nil && row != nil && done != nil && done.Outcome() == "completed" {
+				leftovers = dropReleasedTestDatabases(row, settings, liveDatabaseNames(reg), true)
+			}
 			writeReleaseNotes(cmd.ErrOrStderr(), executor)
+			writeTestDatabaseNote(cmd.ErrOrStderr(), leftovers)
 			printReleaseReason(cmd.ErrOrStderr(), err)
 			code := publicReleaseErrorCode(err)
 			latest, readErr := reg.GetRelease(response.OperationID)

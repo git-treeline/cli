@@ -170,6 +170,14 @@ func runReleaseSingleContext(ctx context.Context, args []string) error {
 		fmt.Println()
 	}
 
+	// Key the releasing set by the entry's STORED worktree path: the
+	// registry stores symlink-resolved paths (macOS /tmp → /private/tmp),
+	// so the raw absPath may never match and the entry's own databases
+	// would land in the keep-set, silently blocking their drop.
+	storedPath := registry.GetString(alloc, "worktree")
+	settings := releaseConfigFor(alloc, reg.Allocations())
+	printTestDatabasePlan(os.Stdout, planReleasedTestDatabases(alloc, settings, keptDatabaseNames(reg.Allocations(), map[string]bool{storedPath: true})))
+
 	if releaseDryRun {
 		fmt.Println("Would release. (dry-run)")
 		return nil
@@ -197,11 +205,6 @@ func runReleaseSingleContext(ctx context.Context, args []string) error {
 	}
 
 	if releaseDropDB {
-		// Key the releasing set by the entry's STORED worktree path: the
-		// registry stores symlink-resolved paths (macOS /tmp → /private/tmp),
-		// so the raw absPath may never match and the entry's own databases
-		// would land in the keep-set, silently blocking their drop.
-		storedPath := registry.GetString(alloc, "worktree")
 		keep := keptDatabaseNames(reg.Allocations(), map[string]bool{storedPath: true})
 		if err := format.DropSingleDB(fa, absPath, keep); err != nil {
 			return err
@@ -214,8 +217,10 @@ func runReleaseSingleContext(ctx context.Context, args []string) error {
 	// Tear down runtime state left behind by the allocation: stop the worktree's
 	// supervisor (which otherwise keeps holding the port) and drop its managed
 	// /etc/hosts entry. Runs after the registry removal so hosts re-sync reflects
-	// the new route set. DB drop stays opt-in above.
+	// the new route set. The development DB drop stays opt-in above; test
+	// databases always go.
 	teardownRuntimeState([]registry.Allocation{alloc})
+	reportTestDatabaseDrop(os.Stdout, os.Stderr, dropReleasedTestDatabases(alloc, settings, liveDatabaseNames(reg), false))
 	fmt.Printf("==> Released resources for %s\n", filepath.Base(absPath))
 
 	if len(ports) > 1 {
@@ -305,6 +310,7 @@ func runReleaseBatch(project string, all bool) error {
 				fmt.Printf("    (worktree dir still exists at %s)\n", wt)
 			}
 		}
+		printTestDatabasePlan(os.Stdout, planReleasedTestDatabases(a, releaseConfigFor(a, current), keptDatabaseNames(current, releasingPaths(allocs))))
 	}
 
 	if releaseDryRun {
@@ -404,10 +410,12 @@ func releaseAndTeardown(reg *registry.Registry, allocs []registry.Allocation, dr
 	}
 
 	paths := make([]string, 0, len(allocs))
-	for _, a := range allocs {
+	settings := make([]*config.ProjectConfig, len(allocs))
+	for i, a := range allocs {
 		if wt := format.GetStr(format.Allocation(a), "worktree"); wt != "" {
 			paths = append(paths, wt)
 		}
+		settings[i] = releaseConfigFor(a, current)
 	}
 
 	count, err := reg.ReleaseMany(paths)
@@ -416,6 +424,10 @@ func releaseAndTeardown(reg *registry.Registry, allocs []registry.Allocation, dr
 	}
 
 	teardownRuntimeState(allocs)
+	live := liveDatabaseNames(reg)
+	for i, a := range allocs {
+		reportTestDatabaseDrop(os.Stdout, os.Stderr, dropReleasedTestDatabases(a, settings[i], live, false))
+	}
 
 	if removeWT {
 		for _, p := range paths {
@@ -485,6 +497,16 @@ func runPreReleaseHooks(allocs []registry.Allocation, force bool, runHook func(n
 		kept = append(kept, a)
 	}
 	return kept, post
+}
+
+// releasingPaths keys allocations by their stored worktree paths, the form
+// keptDatabaseNames expects.
+func releasingPaths(allocs []registry.Allocation) map[string]bool {
+	paths := make(map[string]bool, len(allocs))
+	for _, a := range allocs {
+		paths[registry.GetString(a, "worktree")] = true
+	}
+	return paths
 }
 
 // keptDatabaseNames returns every database name tracked by registry entries

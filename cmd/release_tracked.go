@@ -58,6 +58,8 @@ func releaseTrackedAllocation(ctx context.Context, reg *registry.Registry, locks
 		return true, releaseRefusal("executor_unconfigured")
 	}
 	executor.HeldLocks = locks
+	// Read before the release: the worktree folder may not survive it.
+	settings := releaseConfigFor(allocation, reg.Allocations())
 	_, executionErr := executor.Start(ctx, intent)
 	writeReleaseNotes(os.Stderr, executor)
 	retained, readErr := reg.GetRelease(intent.OperationID)
@@ -73,6 +75,7 @@ func releaseTrackedAllocation(ctx context.Context, reg *registry.Registry, locks
 		}
 	}
 	if code == "" {
+		reportTestDatabaseDrop(os.Stdout, os.Stderr, dropReleasedTestDatabases(allocation, settings, liveDatabaseNames(reg), false))
 		return true, nil
 	}
 	if retained != nil {
