@@ -947,3 +947,40 @@ func TestUserConfigLoadError(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveParallelWorkers(t *testing.T) {
+	cases := []struct {
+		raw    any
+		cores  int
+		want   int
+		source string
+	}{
+		{nil, 18, 4, "auto"},
+		{nil, 4, 2, "auto"},
+		{nil, 1, 2, "auto"},
+		{nil, 32, 8, "auto"},
+		{"auto", 18, 4, "auto"},
+		{"AUTO", 18, 4, "auto"},
+		{"off", 18, 0, "off"},
+		{float64(6), 18, 6, "set"},
+		{"6", 18, 6, "set"},
+		{float64(0), 18, 4, "auto"},
+		{float64(-2), 18, 4, "auto"},
+		{float64(2.5), 18, 4, "auto"},
+		{"lots", 18, 4, "auto"},
+	}
+	for _, c := range cases {
+		got, source := ResolveParallelWorkers(c.raw, c.cores)
+		if got != c.want || source != c.source {
+			t.Errorf("ResolveParallelWorkers(%v, %d) = %d (%s), want %d (%s)", c.raw, c.cores, got, source, c.want, c.source)
+		}
+	}
+}
+
+func TestValidParallelWorkers(t *testing.T) {
+	for raw, want := range map[string]bool{"auto": true, "off": true, "4": true, "0": false, "-1": false, "2.5": false, "many": false} {
+		if got := ValidParallelWorkers(raw); got != want {
+			t.Errorf("ValidParallelWorkers(%q) = %v", raw, got)
+		}
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/git-treeline/cli/internal/platform"
@@ -154,6 +156,48 @@ func (uc *UserConfig) RedisDatabases() int {
 		}
 	}
 	return DefaultRedisDatabases
+}
+
+// ParallelWorkers resolves test.parallel_workers, the machine-wide cap on
+// parallel test workers gtl writes into each worktree's environment as
+// PARALLEL_WORKERS. It returns the worker count, 0 when the cap is off, and
+// where it came from: "auto", "set" or "off".
+func (uc *UserConfig) ParallelWorkers() (int, string) {
+	return ResolveParallelWorkers(Dig(uc.Data, "test", "parallel_workers"), runtime.NumCPU())
+}
+
+// ResolveParallelWorkers is ParallelWorkers for a given raw value and
+// logical CPU count. Absent, "auto" or an unusable value mean auto:
+// max(2, cores/4), so the cap never resolves below 2.
+func ResolveParallelWorkers(raw any, cores int) (int, string) {
+	switch v := raw.(type) {
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "off":
+			return 0, "off"
+		case "auto", "":
+		default:
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+				return n, "set"
+			}
+		}
+	case float64:
+		if v >= 1 && v == float64(int(v)) {
+			return int(v), "set"
+		}
+	}
+	return max(2, cores/4), "auto"
+}
+
+// ValidParallelWorkers reports whether raw is a value test.parallel_workers
+// accepts: auto, off, or a positive integer.
+func ValidParallelWorkers(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "auto", "off":
+		return true
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	return err == nil && n > 0
 }
 
 // RouterPort returns the port the subdomain router listens on. Default 3001.
@@ -524,6 +568,7 @@ func (uc *UserConfig) Init() error {
 var userKnownKeys = map[string]bool{
 	"port": true, "redis": true, "router": true, "tunnel": true,
 	"worktree": true, "editor": true, "warnings": true, "review": true,
+	"test": true,
 }
 
 // LoadError reports a failure to read or parse user configuration.

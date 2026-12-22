@@ -12,10 +12,12 @@ import (
 	"github.com/git-treeline/cli/internal/config"
 	"github.com/git-treeline/cli/internal/detect"
 	"github.com/git-treeline/cli/internal/doctor"
+	"github.com/git-treeline/cli/internal/envparse"
 	"github.com/git-treeline/cli/internal/format"
 	"github.com/git-treeline/cli/internal/proxy"
 	"github.com/git-treeline/cli/internal/registry"
 	"github.com/git-treeline/cli/internal/service"
+	"github.com/git-treeline/cli/internal/setup"
 	"github.com/git-treeline/cli/internal/supervisor"
 	"github.com/git-treeline/cli/internal/templates"
 	"github.com/spf13/cobra"
@@ -76,6 +78,9 @@ var doctorCmd = &cobra.Command{
 		fmt.Println("MACHINE  (serve & router — same from any directory)")
 		doctorServe(serveChecks)
 		doctorPortConfig()
+		if scan, err := scanOrphanTestDatabases(boundedOrphanDeps(3, 5*time.Second), registry.New("").Allocations(), ""); err == nil {
+			doctorTestDatabases(scan)
+		}
 
 		fmt.Println("\nPROJECT  (this directory)")
 		if !hasProject {
@@ -89,6 +94,7 @@ var doctorCmd = &cobra.Command{
 		doctorConfig(pc, det, absPath)
 		doctorProjectDrift(absPath)
 		doctorAllocation(absPath)
+		doctorTestWorkers(absPath, pc, config.LoadUserConfig(""))
 		doctorRuntime(absPath, pc)
 		doctorDiagnostics(det)
 		doctorRequestFlow(absPath, pc, serveChecks)
@@ -505,6 +511,59 @@ func runAutoFixDefault(a doctor.FixAction) error {
 		return err
 	}
 	return fmt.Errorf("unknown fix action: %s", a)
+}
+
+// doctorTestWorkers reports the PARALLEL_WORKERS cap Rails test runs in this
+// worktree get, and where it comes from.
+func doctorTestWorkers(absPath string, pc *config.ProjectConfig, uc *config.UserConfig) {
+	if value, ok := pc.EnvTemplate()[setup.ParallelWorkersKey]; ok {
+		doctorLine("Test workers", value+" (project .treeline.yml env)")
+		return
+	}
+	if vars := envFileVars(absPath, pc); vars != nil {
+		if value, ok := vars[setup.ParallelWorkersKey]; ok && !setup.ParallelWorkersManaged(absPath, pc) {
+			doctorLine("Test workers", value+" (worktree env file)")
+			return
+		}
+	}
+	doctorLine("Test workers", parallelWorkersDisplay(uc)+" — machine setting test.parallel_workers")
+}
+
+// envFileVars reads the worktree's env file, or nil when there is none.
+func envFileVars(absPath string, pc *config.ProjectConfig) map[string]string {
+	file, err := setup.OpenFileForRead(absPath, pc.EnvFileTarget(), "env_file.path")
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = file.Close() }()
+	entries, err := envparse.Parse(file)
+	if err != nil {
+		return nil
+	}
+	vars := make(map[string]string, len(entries))
+	for _, e := range entries {
+		vars[e.Key] = e.Val
+	}
+	return vars
+}
+
+// doctorTestDatabases reports leftover test databases. It only points at
+// gtl db prune: auto-fix never drops a database.
+func doctorTestDatabases(scan orphanScan) {
+	found := append(append([]orphanDatabase{}, scan.Orphans...), scan.Ambiguous...)
+	if scan.Checked == 0 && len(found) == 0 {
+		return // no server answered quickly: say nothing rather than guess
+	}
+	fmt.Println("\nTest databases")
+	if len(found) == 0 {
+		doctorLine("Orphaned", "none")
+	} else {
+		doctorLine("Orphaned", fmt.Sprintf("%d (%s)", len(found), humanBytes(totalSize(found))))
+		fmt.Println("  fix: gtl db prune (lists them; drop with gtl db prune --apply)")
+	}
+	if len(scan.Unchecked) > 0 {
+		doctorLine("Not checked", fmt.Sprintf("%d project(s) — gtl db prune says why", len(scan.Unchecked)))
+	}
 }
 
 func doctorLine(label, value string) {

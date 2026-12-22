@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/git-treeline/cli/internal/config"
+	"github.com/git-treeline/cli/internal/database"
 	"github.com/git-treeline/cli/internal/devresources"
 	"github.com/git-treeline/cli/internal/format"
 	"github.com/git-treeline/cli/internal/proxy"
@@ -472,8 +473,15 @@ func (a *archive) finish(ctx context.Context, note registry.ArchiveNote) archive
 			return a.end("failed", "remove_failed", "The worktree's folder is deleted, but gtl's registry could not be read to finish: "+err.Error())
 		}
 		keep := keptDatabaseNames(rows, map[string]bool{rowPath: true})
+		warned := map[string]bool{}
 		for _, left := range format.DropArchivedDatabases(ctx, format.Allocation(a.row), settings, keep) {
+			warned[left.Database] = true
 			a.warn("database_not_dropped", "The database "+left.Database+" was not dropped: "+left.Reason, left.Database)
+		}
+		for _, left := range a.dropTestDatabases(ctx, settings, rows) {
+			if !warned[left.Database] {
+				a.warn("database_not_dropped", "The test database "+left.Database+" was not dropped: "+left.Reason, left.Database)
+			}
 		}
 		a.step("databases")
 		if host, err := a.dropHost(rows); err != nil {
@@ -492,6 +500,37 @@ func (a *archive) finish(ctx context.Context, note registry.ArchiveNote) archive
 		a.warn("folder_recreated", "Something wrote to the worktree's folder after it was archived. The new files were left there.", a.path)
 	}
 	return a.end("archived", "", "The worktree is archived.")
+}
+
+// archiveTestDatabaseServer is the unattended server connection the archive
+// uses, injectable for tests.
+var archiveTestDatabaseServer = func(ctx context.Context, connArgs []string) format.TestDatabaseServer {
+	return database.ForArchive(ctx, connArgs)
+}
+
+// dropTestDatabases drops what the archive's database step leaves of the
+// row's test databases: their hyphenated worker copies (`<test>-<n>`), which
+// the step's shard match does not cover. Like that step it never prompts;
+// unlike it, it never forces. The folder is gone, so SQLite files went with it.
+func (a *archive) dropTestDatabases(ctx context.Context, settings *config.ProjectConfig, rows []registry.Allocation) []format.DropFailure {
+	row := format.Allocation(a.row)
+	if len(format.TestDatabaseNames(row)) == 0 || settings == nil || settings.LoadError() != nil {
+		return nil
+	}
+	if adapter := format.GetStr(row, "database_adapter"); adapter != "" && adapter != "postgresql" {
+		return nil
+	}
+	live := withoutAllocations(rows, []registry.Allocation{a.row})
+	guard, err := releaseTestGuard(a.row, settings, live, a.primary)
+	if err != nil {
+		return failAll(a.row, err.Error()).Failed
+	}
+	keep := keptDatabaseNames(live, nil)
+	result := format.DropTestDatabases(row, settings, keep, archiveTestDatabaseServer(ctx, settings.DatabaseConnArgs()), guard)
+	if result.ListErr != nil {
+		result.Failed = append(result.Failed, format.DropFailure{Database: strings.Join(format.TestDatabaseNames(row), ", "), Reason: "the server could not be listed for worker copies: " + result.ListErr.Error()})
+	}
+	return result.Failed
 }
 
 // settings collects what the steps after the folder is gone need: the worktree's

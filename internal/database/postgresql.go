@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -190,26 +191,39 @@ func (pg *PostgreSQL) Drop(target string) error {
 // ForArchive returns an adapter that can run with nobody watching: it never
 // asks for a password, and gives up on a server that does not answer.
 func ForArchive(ctx context.Context, connArgs []string) *PostgreSQL {
-	pg := &PostgreSQL{ConnArgs: append([]string{"-w"}, connArgs...)}
+	return (&PostgreSQL{ConnArgs: connArgs}).Unattended(ctx, 10, 30*time.Second)
+}
+
+// Unattended returns a copy of pg that never prompts (-w) and gives up on a
+// server that does not answer: connectSeconds bounds the connection
+// (PGCONNECT_TIMEOUT) and timeout each command. A checked adapter keeps its
+// captured environment.
+func (pg *PostgreSQL) Unattended(ctx context.Context, connectSeconds int, timeout time.Duration) *PostgreSQL {
+	env := pg.checkedEnv
+	if env == nil {
+		env = os.Environ()
+	}
+	env = append(append([]string{}, env...), "PGCONNECT_TIMEOUT="+strconv.Itoa(connectSeconds))
+	out := &PostgreSQL{ConnArgs: append([]string{"-w"}, pg.ConnArgs...), checkedEnv: pg.checkedEnv}
 	run := func(name string, args ...string) ([]byte, error) {
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, pgTool(name), args...)
-		cmd.Env = append(os.Environ(), "PGCONNECT_TIMEOUT=10")
+		cmd.Env = env
 		cmd.WaitDelay = time.Second
-		out, err := cmd.Output()
+		output, err := cmd.Output()
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
 			err = errors.New(strings.TrimSpace(string(exit.Stderr)))
 		}
-		return out, err
+		return output, err
 	}
-	pg.execOutput = run
-	pg.execRun = func(name string, args ...string) error {
+	out.execOutput = run
+	out.execRun = func(name string, args ...string) error {
 		_, err := run(name, args...)
 		return err
 	}
-	return pg
+	return out
 }
 
 // DropClosingConnections drops a database that other programs may have open. It

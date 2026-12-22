@@ -72,11 +72,16 @@ var configGetCmd = &cobra.Command{
 			"router.port",
 			"editor.name",
 			"tunnel.default",
+			"test.parallel_workers",
 		}
 		return keys, cobra.ShellCompDirectiveNoFileComp
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		uc := config.LoadUserConfig("")
+		if args[0] == "test.parallel_workers" {
+			fmt.Println(parallelWorkersDisplay(uc))
+			return nil
+		}
 		val := uc.Get(args[0])
 		if val == nil {
 			return cliErr(cmd, &CliError{
@@ -118,6 +123,7 @@ var configSetCmd = &cobra.Command{
 			"router.port",
 			"editor.name",
 			"tunnel.default",
+			"test.parallel_workers",
 		}
 		return keys, cobra.ShellCompDirectiveNoFileComp
 	},
@@ -131,6 +137,9 @@ var configSetCmd = &cobra.Command{
 				return cliErr(cmd, &CliError{Message: err.Error(), Hint: "Use localhost or a narrow DNS suffix such as prt.dev."})
 			}
 			raw = domain
+		}
+		if key == "test.parallel_workers" && !config.ValidParallelWorkers(raw) {
+			return cliErr(cmd, &CliError{Message: fmt.Sprintf("Invalid test.parallel_workers %q.", raw), Hint: "Use auto, off, or a positive number of workers."})
 		}
 		var value any
 		if n, err := strconv.ParseFloat(raw, 64); err == nil {
@@ -173,4 +182,14 @@ var configEditCmd = &cobra.Command{
 		c.Stderr = os.Stderr
 		return c.Run()
 	},
+}
+
+// parallelWorkersDisplay is the resolved machine test worker cap and where it
+// came from, e.g. "4 (auto)", "6 (set)" or "off".
+func parallelWorkersDisplay(uc *config.UserConfig) string {
+	n, source := uc.ParallelWorkers()
+	if n == 0 {
+		return "off"
+	}
+	return fmt.Sprintf("%d (%s)", n, source)
 }

@@ -98,6 +98,10 @@ var pruneCmd = &cobra.Command{
 		} else {
 			removed := removedAllocations(before, reg.Allocations())
 			teardownRuntimeState(removed)
+			remaining := reg.Allocations()
+			for _, a := range removed {
+				reportTestDatabaseDrop(os.Stdout, os.Stderr, dropReleasedTestDatabases(a, releaseConfigFor(a, remaining), remaining, "", false))
+			}
 			fmt.Printf("Pruned %d stale allocation(s).\n", count)
 		}
 
