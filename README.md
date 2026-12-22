@@ -876,7 +876,7 @@ See [Framework examples](#framework-examples) for complete examples. Available f
 | `database.adapter` | `postgresql` or `sqlite` |
 | `database.template` | Source database to clone from (omit if no DB needed) |
 | `database.name` | Naming pattern for the worktree's database — `{template}_{worktree}` — with `{template}` `{worktree}` `{project}` tokens. Mints `{database.name}` (alias `{database}`). Reads the older `database.pattern` key and migrates it in place |
-| `database.extra` | Auxiliary databases (e.g. a Rails test DB), either a map of `name: pattern` entries — each minting `{database.extra.<name>}` — or a list of patterns, each minting `{database_N}` by position. Same tokens as `database.name` plus `{database.name}` (alias `{database}`) — extras render independently of each other, so one extra cannot reference another. Treeline names them, tracks them, and drops them on `release --drop-db` (including `_0..N` parallel-test shards), but never creates them |
+| `database.extra` | Auxiliary databases (e.g. a Rails test DB), either a map of `name: pattern` entries — each minting `{database.extra.<name>}` — or a list of patterns, each minting `{database_N}` by position. Same tokens as `database.name` plus `{database.name}` (alias `{database}`) — extras render independently of each other, so one extra cannot reference another. Treeline names them, tracks them, and drops them on `release --drop-db` (including `_0..N` parallel-test shards), but never creates them. Extras keyed `test` or ending in `_test` are test databases: every release drops them and their worker copies (`_N` and `-N`), with or without `--drop-db` |
 | `redis.strategy` | `database` or `prefixed`. Sets how this project's worktrees are isolated in Redis, overriding the user config's `redis.strategy`. Omit it to follow the user config. Any other key or value under `redis` is a config error, as is `{redis_prefix}` in `env` alongside `database` — see [Redis namespacing](#redis-namespacing-optional) |
 | `copy_files` | Project-relative files copied from main repo to worktree. Paths must remain inside both roots; absolute paths, `..` components, and escaping symlinks are rejected |
 | `env` | Key-value pairs written to the env file, with token interpolation |
@@ -987,6 +987,10 @@ If your project uses PostgreSQL or SQLite, Treeline can clone your development d
 Set `database.template` in your `.treeline.yml` to enable cloning. Omit it entirely if your project doesn't need database isolation, or if you use migrations instead (e.g. `npx prisma migrate deploy` in `commands.setup`).
 
 Use `--drop-db` with `gtl release` to clean up cloned databases. The template database itself is never dropped this way — on the main worktree the allocation's database *is* the template — so the clone source survives releases; remove it deliberately with `gtl db drop` if you really mean to.
+
+Test databases are different: a test database never holds anything worth keeping, so every release (`gtl release`, `--archive`, `--project`/`--all`, `gtl prune`) drops the worktree's declared test databases (`database.extra` keys `test` or `*_test`) and their parallel worker copies (`<name>_N`, `<name>-N`), even without `--drop-db`. A database a live worktree uses, the template, and the main checkout's databases are never dropped, and a database with open connections is skipped rather than forced.
+
+Test databases left behind by worktrees that are already gone are listed by `gtl db prune` (a dry run) and dropped by `gtl db prune --apply`. Only names that follow the project's naming scheme for a worktree's test database, for a worktree that no longer exists, are listed; `gtl doctor` shows the count.
 
 ## Redis namespacing (optional)
 
@@ -1128,6 +1132,7 @@ gtl db name --json         # {"database": "myapp_feature_xyz"}
 | `gtl share [port]` | `--tunnel` `--tailscale` | Private share URL (Cloudflare token-gated or Tailscale tailnet) |
 | `gtl config` | | Show or initialize user-level config |
 | `gtl db` | `name` `reset` `restore` `drop` (`reset`/`restore`/`drop` take `--force`/`-f` `--dry-run`) — `name --json` | Manage worktree databases |
+| `gtl db prune` | `--apply` `--yes` `--project` | List test databases left behind by worktrees that are gone; `--apply` drops them after confirmation (`--yes` without a terminal) |
 | `gtl list` | `--json` | Scriptable, non-interactive list of all registered worktrees |
 | `gtl nuke` | `--force`/`-f` | Machine-wide recovery: kill processes holding gtl ports and clear stale supervisors |
 | `gtl relate <target>` | `--from` `--type` | Link the current worktree to another (durable, survives archive/recreate) |
