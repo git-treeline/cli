@@ -78,7 +78,9 @@ var doctorCmd = &cobra.Command{
 		fmt.Println("MACHINE  (serve & router — same from any directory)")
 		doctorServe(serveChecks)
 		doctorPortConfig()
-		doctorTestDatabases(scanOrphanTestDatabases(defaultOrphanDeps(), registry.New("").Allocations(), ""))
+		if scan, err := scanOrphanTestDatabases(boundedOrphanDeps(3, 5*time.Second), registry.New("").Allocations(), ""); err == nil {
+			doctorTestDatabases(scan)
+		}
 
 		fmt.Println("\nPROJECT  (this directory)")
 		if !hasProject {
@@ -548,11 +550,15 @@ func envFileVars(absPath string, pc *config.ProjectConfig) map[string]string {
 // doctorTestDatabases reports leftover test databases. It only points at
 // gtl db prune: auto-fix never drops a database.
 func doctorTestDatabases(scan orphanScan) {
+	found := append(append([]orphanDatabase{}, scan.Orphans...), scan.Ambiguous...)
+	if scan.Checked == 0 && len(found) == 0 {
+		return // no server answered quickly: say nothing rather than guess
+	}
 	fmt.Println("\nTest databases")
-	if len(scan.Orphans) == 0 {
+	if len(found) == 0 {
 		doctorLine("Orphaned", "none")
 	} else {
-		doctorLine("Orphaned", fmt.Sprintf("%d (%s)", len(scan.Orphans), humanBytes(scan.totalSize())))
+		doctorLine("Orphaned", fmt.Sprintf("%d (%s)", len(found), humanBytes(totalSize(found))))
 		fmt.Println("  fix: gtl db prune (lists them; drop with gtl db prune --apply)")
 	}
 	if len(scan.Unchecked) > 0 {

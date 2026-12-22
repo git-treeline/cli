@@ -95,7 +95,7 @@ func newPublicReleaseCommand(registryPath string, factory releaseExecutorFactory
 			}
 			var leftovers format.TestDatabaseDrop
 			if done, _ := reg.GetRelease(response.OperationID); err == nil && row != nil && done != nil && done.Outcome() == "completed" {
-				leftovers = dropReleasedTestDatabases(row, settings, liveDatabaseNames(reg), true)
+				leftovers = dropReleasedTestDatabases(row, settings, reg.Allocations(), "", true)
 			}
 			writeReleaseNotes(cmd.ErrOrStderr(), executor)
 			writeTestDatabaseNote(cmd.ErrOrStderr(), leftovers)

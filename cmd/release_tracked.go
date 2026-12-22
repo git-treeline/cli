@@ -75,7 +75,7 @@ func releaseTrackedAllocation(ctx context.Context, reg *registry.Registry, locks
 		}
 	}
 	if code == "" {
-		reportTestDatabaseDrop(os.Stdout, os.Stderr, dropReleasedTestDatabases(allocation, settings, liveDatabaseNames(reg), false))
+		reportTestDatabaseDrop(os.Stdout, os.Stderr, dropReleasedTestDatabases(allocation, settings, reg.Allocations(), "", false))
 		return true, nil
 	}
 	if retained != nil {

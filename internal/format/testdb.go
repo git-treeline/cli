@@ -1,11 +1,13 @@
 package format
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/git-treeline/cli/internal/config"
 	"github.com/git-treeline/cli/internal/database"
@@ -83,6 +85,17 @@ type TestDatabaseDrop struct {
 // Reported reports whether anything needs saying to the user.
 func (d TestDatabaseDrop) Reported() bool { return len(d.Failed) > 0 || d.ListErr != nil }
 
+// TestDropGuard is the project-aware check every release drop passes. It
+// lives with the naming scheme (allocator), which this package cannot see.
+type TestDropGuard interface {
+	// RefuseName says why a recorded test database name is not this
+	// worktree's alone (shared, the primary, a main-checkout name), or "".
+	RefuseName(name string) string
+	// RefuseTarget says why a listed target may belong to another living
+	// worktree (for example as its development database), or "".
+	RefuseTarget(db string) string
+}
+
 // testDropTargets returns the databases to drop for the given test database
 // names: each name, plus its worker copies found in the listing. A database
 // of a live allocation (keep), a worker copy of one, and the template are
@@ -126,27 +139,54 @@ func testDropTargets(names, listed []string, haveList bool, keep map[string]bool
 }
 
 // PlanTestDatabaseDrop lists the server once and returns what
-// DropTestDatabases would drop. A failed listing falls back to the exact
-// names and is returned alongside them.
-func PlanTestDatabaseDrop(a Allocation, pc *config.ProjectConfig, keep map[string]bool, server TestDatabaseServer) ([]string, error) {
-	names := TestDatabaseNames(a)
+// DropTestDatabases would drop, and what the guard refused. A failed listing
+// falls back to the exact names and is returned alongside them. Without a
+// guard nothing is dropped.
+func PlanTestDatabaseDrop(a Allocation, pc *config.ProjectConfig, keep map[string]bool, server TestDatabaseServer, guard TestDropGuard) ([]string, []DropFailure, error) {
+	recorded := TestDatabaseNames(a)
+	if len(recorded) == 0 {
+		return nil, nil, nil
+	}
+	var refused []DropFailure
+	var names []string
+	for _, name := range recorded {
+		reason := "the project's naming scheme could not be checked"
+		if guard != nil {
+			reason = guard.RefuseName(name)
+		}
+		if reason != "" {
+			refused = append(refused, DropFailure{name, reason})
+			continue
+		}
+		names = append(names, name)
+	}
 	if len(names) == 0 {
-		return nil, nil
+		return nil, refused, nil
 	}
 	template := ""
 	if pc != nil {
 		template = pc.DatabaseTemplate()
 	}
 	listed, err := server.ListDatabases()
-	return testDropTargets(names, listed, err == nil, keep, template), err
+	var targets []string
+	for _, target := range testDropTargets(names, listed, err == nil, keep, template) {
+		if reason := guard.RefuseTarget(target); reason != "" {
+			refused = append(refused, DropFailure{target, reason})
+			continue
+		}
+		targets = append(targets, target)
+	}
+	return targets, refused, err
 }
 
 // DropTestDatabases drops an allocation's test databases and their worker
-// copies without forcing any of them. It prints nothing: callers report in
-// their own channel (stdout, archive JSON, or a release note on stderr).
-func DropTestDatabases(a Allocation, pc *config.ProjectConfig, keep map[string]bool, server TestDatabaseServer) TestDatabaseDrop {
+// copies without forcing any of them. What the guard refuses is reported as
+// not dropped. It prints nothing: callers report in their own channel
+// (stdout, archive JSON, or a release note on stderr).
+func DropTestDatabases(a Allocation, pc *config.ProjectConfig, keep map[string]bool, server TestDatabaseServer, guard TestDropGuard) TestDatabaseDrop {
 	var result TestDatabaseDrop
-	targets, listErr := PlanTestDatabaseDrop(a, pc, keep, server)
+	targets, refused, listErr := PlanTestDatabaseDrop(a, pc, keep, server, guard)
+	result.Failed = refused
 	if listErr != nil && !IsUnlistable(listErr) {
 		result.ListErr = listErr
 	}
@@ -188,11 +228,13 @@ func OpenTestDatabaseServer(a Allocation, pc *config.ProjectConfig, checked bool
 	if err != nil {
 		return nil, err
 	}
-	server, ok := adapter.(TestDatabaseServer)
+	pg, ok := adapter.(*database.PostgreSQL)
 	if !ok {
 		return nil, errors.New("database adapter cannot drop test databases")
 	}
-	return server, nil
+	// A release runs unattended as often as not (agents, the engine): never
+	// prompt for a password, and give up on a server that does not answer.
+	return pg.Unattended(context.Background(), 10, 30*time.Second), nil
 }
 
 // sqliteTestServer drops SQLite test databases by exact name inside the

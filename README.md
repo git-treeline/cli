@@ -997,9 +997,9 @@ Set `database.template` in your `.treeline.yml` to enable cloning. Omit it entir
 
 Use `--drop-db` with `gtl release` to clean up cloned databases. The template database itself is never dropped this way — on the main worktree the allocation's database *is* the template — so the clone source survives releases; remove it deliberately with `gtl db drop` if you really mean to.
 
-Test databases are different: a test database never holds anything worth keeping, so every release (`gtl release`, `--archive`, `--project`/`--all`, `gtl prune`) drops the worktree's declared test databases (`database.extra` keys `test` or `*_test`) and their parallel worker copies (`<name>_N`, `<name>-N`), even without `--drop-db`. A database a live worktree uses, the template, and the main checkout's databases are never dropped, and a database with open connections is skipped rather than forced.
+Test databases are different: a test database never holds anything worth keeping, so every release (`gtl release`, `--archive`, `--project`/`--all`, `gtl prune`) drops the worktree's declared test databases (`database.extra` keys `test` or `*_test`) and their parallel worker copies (`<name>_N`, `<name>-N`), even without `--drop-db`. Only a name the project's naming scheme gives that worktree alone is dropped: a test name shared between worktrees, equal to the worktree's own development database, or belonging to the main checkout is left alone, and so is any name that could also be the development database of another existing worktree (with `database.name: "{template}_{worktree}"`, worktree `fix-flaky`'s test database `…_fix_flaky_test` is also worktree `fix-flaky-test`'s development database). A database a live worktree uses, the template, and the main checkout's databases are never dropped, a database with open connections is skipped rather than forced, and Postgres is never asked for a password interactively.
 
-Test databases left behind by worktrees that are already gone are listed by `gtl db prune` (a dry run) and dropped by `gtl db prune --apply`. Only names that follow the project's naming scheme for a worktree's test database, for a worktree that no longer exists, are listed; `gtl doctor` shows the count.
+Test databases left behind by worktrees that are already gone are listed by `gtl db prune` (a dry run) and dropped by `gtl db prune --apply`. Only names that follow the project's naming scheme for a worktree's test database, for a worktree that no longer exists, are listed; `gtl doctor` shows the count. A name that could also be the development database of a worktree that is gone (which may hold work) is listed separately as ambiguous and dropped only with `--apply --include-ambiguous`. With `database.name: "{template}_{worktree}"` and `test: "{database}_test"` every leftover test database reads that way, so review the list before passing it. A project gtl cannot check keeps every database named after its template off the list.
 
 ## Redis namespacing (optional)
 
@@ -1141,7 +1141,7 @@ gtl db name --json         # {"database": "myapp_feature_xyz"}
 | `gtl share [port]` | `--tunnel` `--tailscale` | Private share URL (Cloudflare token-gated or Tailscale tailnet) |
 | `gtl config` | | Show or initialize user-level config |
 | `gtl db` | `name` `reset` `restore` `drop` (`reset`/`restore`/`drop` take `--force`/`-f` `--dry-run`) — `name --json` | Manage worktree databases |
-| `gtl db prune` | `--apply` `--yes` `--project` | List test databases left behind by worktrees that are gone; `--apply` drops them after confirmation (`--yes` without a terminal) |
+| `gtl db prune` | `--apply` `--yes` `--include-ambiguous` `--project` | List test databases left behind by worktrees that are gone; `--apply` drops them after confirmation (`--yes` without a terminal) |
 | `gtl list` | `--json` | Scriptable, non-interactive list of all registered worktrees |
 | `gtl nuke` | `--force`/`-f` | Machine-wide recovery: kill processes holding gtl ports and clear stale supervisors |
 | `gtl relate <target>` | `--from` `--type` | Link the current worktree to another (durable, survives archive/recreate) |

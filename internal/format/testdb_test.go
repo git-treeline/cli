@@ -2,9 +2,12 @@ package format
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
+	"github.com/git-treeline/cli/internal/config"
 	"github.com/git-treeline/cli/internal/database"
 )
 
@@ -99,7 +102,7 @@ func TestDropTestDatabases_DropsTestAndWorkerCopiesOnly(t *testing.T) {
 		"app_feat_test_x", "app_feat_test_10a", "app_feat_testing",
 		"app_other_test", "app_other_test_0", "app_template",
 	}}
-	got := DropTestDatabases(featAllocation(), nil, map[string]bool{"app_other_test": true}, server)
+	got := DropTestDatabases(featAllocation(), nil, map[string]bool{"app_other_test": true}, server, allowAll{})
 	want := []string{"app_feat_test", "app_feat_test-1", "app_feat_test_0", "app_feat_test_3"}
 	if !slices.Equal(server.dropped, want) || len(got.Failed) != 0 || got.ListErr != nil {
 		t.Fatalf("dropped %v (result %+v), want %v", server.dropped, got, want)
@@ -127,7 +130,7 @@ func TestDropTestDatabases_SkipsConnectedAndReportsFailures(t *testing.T) {
 		connected: map[string]bool{"app_feat_test_0": true},
 		failDrop:  map[string]error{"app_feat_test_1": errors.New("boom")},
 	}
-	got := DropTestDatabases(featAllocation(), nil, nil, server)
+	got := DropTestDatabases(featAllocation(), nil, nil, server, allowAll{})
 	if !slices.Equal(got.Dropped, []string{"app_feat_test"}) {
 		t.Fatalf("dropped = %v", got.Dropped)
 	}
@@ -138,7 +141,7 @@ func TestDropTestDatabases_SkipsConnectedAndReportsFailures(t *testing.T) {
 
 func TestDropTestDatabases_ListingFailureDropsExactNameAndReports(t *testing.T) {
 	server := &fakeTestServer{listErr: errors.New("no server")}
-	got := DropTestDatabases(featAllocation(), nil, nil, server)
+	got := DropTestDatabases(featAllocation(), nil, nil, server, allowAll{})
 	if !slices.Equal(server.dropped, []string{"app_feat_test"}) || got.ListErr == nil || !got.Reported() {
 		t.Fatalf("dropped %v, result %+v", server.dropped, got)
 	}
@@ -147,7 +150,64 @@ func TestDropTestDatabases_ListingFailureDropsExactNameAndReports(t *testing.T) 
 func TestDropTestDatabases_NoTestExtraIsNoop(t *testing.T) {
 	server := &fakeTestServer{listErr: errors.New("must not be called")}
 	a := Allocation{"databases": []any{"app_feat"}}
-	if got := DropTestDatabases(a, nil, nil, server); got.Reported() || len(got.Dropped) > 0 {
+	if got := DropTestDatabases(a, nil, nil, server, allowAll{}); got.Reported() || len(got.Dropped) > 0 {
 		t.Fatalf("result %+v", got)
+	}
+}
+
+type allowAll struct{}
+
+func (allowAll) RefuseName(string) string   { return "" }
+func (allowAll) RefuseTarget(string) string { return "" }
+
+type refuseSome struct{ names, targets map[string]bool }
+
+func (r refuseSome) RefuseName(n string) string {
+	if r.names[n] {
+		return "shared"
+	}
+	return ""
+}
+func (r refuseSome) RefuseTarget(db string) string {
+	if r.targets[db] {
+		return "another worktree's development database"
+	}
+	return ""
+}
+
+func TestDropTestDatabases_GuardRefusalsAreReportedNotDropped(t *testing.T) {
+	server := &fakeTestServer{listed: []string{"app_feat_test", "app_feat_test_0", "app_feat_test_2"}}
+	got := DropTestDatabases(featAllocation(), nil, nil, server, refuseSome{targets: map[string]bool{"app_feat_test_2": true}})
+	if !slices.Equal(server.dropped, []string{"app_feat_test", "app_feat_test_0"}) || len(got.Failed) != 1 || got.Failed[0].Database != "app_feat_test_2" {
+		t.Fatalf("dropped %v, failed %+v", server.dropped, got.Failed)
+	}
+
+	server = &fakeTestServer{listed: []string{"app_feat_test", "app_feat_test_0"}}
+	got = DropTestDatabases(featAllocation(), nil, nil, server, refuseSome{names: map[string]bool{"app_feat_test": true}})
+	if len(server.dropped) != 0 || len(got.Failed) != 1 {
+		t.Fatalf("refused name still dropped: %v, %+v", server.dropped, got.Failed)
+	}
+}
+
+func TestDropTestDatabases_NoGuardDropsNothing(t *testing.T) {
+	server := &fakeTestServer{listed: []string{"app_feat_test"}}
+	got := DropTestDatabases(featAllocation(), nil, nil, server, nil)
+	if len(server.dropped) != 0 || len(got.Failed) != 1 {
+		t.Fatalf("dropped %v, failed %+v", server.dropped, got.Failed)
+	}
+}
+
+func TestOpenTestDatabaseServer_IsUnattended(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, config.ProjectConfigFile), []byte("project: app\ndatabase:\n  host: localhost\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server, err := OpenTestDatabaseServer(Allocation{"database_adapter": "postgresql"}, config.LoadProjectConfigReadOnlyQuiet(dir), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg, ok := server.(*database.PostgreSQL)
+	if !ok || len(pg.ConnArgs) == 0 || pg.ConnArgs[0] != "-w" {
+		t.Fatalf("server %#v must never prompt for a password", server)
 	}
 }

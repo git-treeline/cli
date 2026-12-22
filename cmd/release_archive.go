@@ -478,7 +478,7 @@ func (a *archive) finish(ctx context.Context, note registry.ArchiveNote) archive
 			warned[left.Database] = true
 			a.warn("database_not_dropped", "The database "+left.Database+" was not dropped: "+left.Reason, left.Database)
 		}
-		for _, left := range a.dropTestDatabases(ctx, settings, keep) {
+		for _, left := range a.dropTestDatabases(ctx, settings, rows) {
 			if !warned[left.Database] {
 				a.warn("database_not_dropped", "The test database "+left.Database+" was not dropped: "+left.Reason, left.Database)
 			}
@@ -512,7 +512,7 @@ var archiveTestDatabaseServer = func(ctx context.Context, connArgs []string) for
 // row's test databases: their hyphenated worker copies (`<test>-<n>`), which
 // the step's shard match does not cover. Like that step it never prompts;
 // unlike it, it never forces. The folder is gone, so SQLite files went with it.
-func (a *archive) dropTestDatabases(ctx context.Context, settings *config.ProjectConfig, keep map[string]bool) []format.DropFailure {
+func (a *archive) dropTestDatabases(ctx context.Context, settings *config.ProjectConfig, rows []registry.Allocation) []format.DropFailure {
 	row := format.Allocation(a.row)
 	if len(format.TestDatabaseNames(row)) == 0 || settings == nil || settings.LoadError() != nil {
 		return nil
@@ -520,7 +520,13 @@ func (a *archive) dropTestDatabases(ctx context.Context, settings *config.Projec
 	if adapter := format.GetStr(row, "database_adapter"); adapter != "" && adapter != "postgresql" {
 		return nil
 	}
-	result := format.DropTestDatabases(row, settings, keep, archiveTestDatabaseServer(ctx, settings.DatabaseConnArgs()))
+	live := withoutAllocations(rows, []registry.Allocation{a.row})
+	guard, err := releaseTestGuard(a.row, settings, live, a.primary)
+	if err != nil {
+		return failAll(a.row, err.Error()).Failed
+	}
+	keep := keptDatabaseNames(live, nil)
+	result := format.DropTestDatabases(row, settings, keep, archiveTestDatabaseServer(ctx, settings.DatabaseConnArgs()), guard)
 	if result.ListErr != nil {
 		result.Failed = append(result.Failed, format.DropFailure{Database: strings.Join(format.TestDatabaseNames(row), ", "), Reason: "the server could not be listed for worker copies: " + result.ListErr.Error()})
 	}

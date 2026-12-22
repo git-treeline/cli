@@ -14,6 +14,7 @@ import (
 	"github.com/git-treeline/cli/internal/database"
 	"github.com/git-treeline/cli/internal/format"
 	"github.com/git-treeline/cli/internal/registry"
+	"github.com/git-treeline/cli/internal/worktree"
 )
 
 // TestMain keeps every cmd test off real database servers: the always-on
@@ -24,6 +25,9 @@ func TestMain(m *testing.M) {
 		return refuse, nil
 	}
 	archiveTestDatabaseServer = func(context.Context, []string) format.TestDatabaseServer { return refuse }
+	// No git in tests unless a test says what it has: the release guard then
+	// refuses every drop.
+	releaseListWorktrees = func(string) ([]worktree.Registered, error) { return nil, errors.New("no git in tests") }
 	os.Exit(m.Run())
 }
 
@@ -56,6 +60,17 @@ func useTestServer(t *testing.T, server *recordingTestServer) {
 		return server, nil
 	}
 	t.Cleanup(func() { openTestDatabaseServer = previous })
+	useGit(t, "/fixture/app-main")
+}
+
+// useGit makes the release guard see mainRepo as the main checkout with the
+// given linked worktrees.
+func useGit(t *testing.T, mainRepo string, linked ...worktree.Registered) {
+	t.Helper()
+	prevList, prevDetect := releaseListWorktrees, releaseDetectMainRepo
+	releaseListWorktrees = func(string) ([]worktree.Registered, error) { return linked, nil }
+	releaseDetectMainRepo = func(string) string { return mainRepo }
+	t.Cleanup(func() { releaseListWorktrees, releaseDetectMainRepo = prevList, prevDetect })
 }
 
 const testDBConfig = "project: app\ndatabase:\n  adapter: postgresql\n  template: app_development\n  extra:\n    test: \"{database}_test\"\n    queue: \"{database}_queue\"\n"
@@ -222,7 +237,7 @@ func TestDropReleasedTestDatabases_UnknownServerReportsNames(t *testing.T) {
 	previous := openTestDatabaseServer
 	openTestDatabaseServer = format.OpenTestDatabaseServer
 	t.Cleanup(func() { openTestDatabaseServer = previous })
-	got := dropReleasedTestDatabases(testDBAllocation("/gone", "feat"), nil, nil, false)
+	got := dropReleasedTestDatabases(testDBAllocation("/gone", "feat"), nil, nil, "", false)
 	if len(got.Failed) != 1 || got.Failed[0].Database != "app_development_feat_test" {
 		t.Fatalf("result %+v", got)
 	}
@@ -250,6 +265,9 @@ func TestWriteTestDatabaseNote(t *testing.T) {
 func TestPublicReleaseStart_DropsTestDatabasesAndNotesLeftovers(t *testing.T) {
 	commandLifecycleEnvironment(t)
 	root := commandLifecycleRoot(t)
+	if err := os.WriteFile(filepath.Join(root, config.ProjectConfigFile), []byte(testDBConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	reg := registry.New("")
 	entry := testDBAllocation(root, "feat")
 	entry["project"] = "lifecycle_fixture"
@@ -266,7 +284,9 @@ func TestPublicReleaseStart_DropsTestDatabasesAndNotesLeftovers(t *testing.T) {
 	}
 	executor := &releaseExecutor{
 		Registry: reg,
-		Acquire:  func(context.Context, []string) (*registry.LifecycleLocks, error) { return &registry.LifecycleLocks{}, nil },
+		Acquire: func(context.Context, []string) (*registry.LifecycleLocks, error) {
+			return &registry.LifecycleLocks{}, nil
+		},
 		Preflight: func(context.Context, registry.ReleaseOperation) (registry.PhaseResult, string) {
 			return registry.PhaseResult{State: "completed", Code: "ok"}, ""
 		},
@@ -290,5 +310,88 @@ func TestPublicReleaseStart_DropsTestDatabasesAndNotesLeftovers(t *testing.T) {
 	}
 	if stderr != "gtl: release note: test_databases: 1 not dropped\n" {
 		t.Fatalf("stderr %q", stderr)
+	}
+}
+
+// Finding: releasing fix-flaky must not drop app_development_fix_flaky_test
+// when that is the development database of living worktree fix-flaky-test
+// (nor its copy-shaped siblings, such as fix-flaky-test-2's database).
+func TestReleaseSingle_SkipsAnotherWorktreesDevDatabase(t *testing.T) {
+	releaseSafetyEnvironment(t)
+	releaseRemoveWorktree = false
+	server := &recordingTestServer{listed: []string{"app_development_fix_flaky_test", "app_development_fix_flaky_test_2", "app_development_fix_flaky_test-1"}}
+	useTestServer(t, server)
+	useGit(t, "/fixture/app-main", worktree.Registered{ID: "fix-flaky-test", Path: "/fixture/fix-flaky-test"}, worktree.Registered{ID: "fix-flaky-test-2", Path: "/fixture/fix-flaky-test-2"})
+
+	flaky := testDBWorktree(t)
+	reg := registry.New("")
+	if err := reg.Allocate(testDBAllocation(flaky, "fix_flaky")); err != nil {
+		t.Fatal(err)
+	}
+	out := captureStderr(t, func() {
+		if err := runReleaseSingle([]string{flaky}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if len(server.dropped) != 0 {
+		t.Fatalf("dropped a living worktree's development database: %v", server.dropped)
+	}
+	if !strings.Contains(out, "app_development_fix_flaky_test was not dropped") {
+		t.Fatalf("skip not reported: %q", out)
+	}
+}
+
+// Finding: a test name that is not unique to the worktree (shared, the
+// primary itself, or the main checkout's) is never dropped by release.
+func TestReleaseSingle_RefusesSharedTestNames(t *testing.T) {
+	for _, extra := range []string{`"{template}_test"`, `app_test`, `"{database}"`} {
+		t.Run(extra, func(t *testing.T) {
+			releaseSafetyEnvironment(t)
+			releaseRemoveWorktree = false
+			server := &recordingTestServer{listed: []string{"app_development", "app_development_test", "app_development_test_0", "app_test", "app_development_feat"}}
+			useTestServer(t, server)
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := "project: app\ndatabase:\n  adapter: postgresql\n  template: app_development\n  extra:\n    test: " + extra + "\n"
+			if err := os.WriteFile(filepath.Join(root, config.ProjectConfigFile), []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rendered := map[string]string{`"{template}_test"`: "app_development_test", `app_test`: "app_test", `"{database}"`: "app_development_feat"}[extra]
+			entry := registry.Allocation{
+				"worktree": root, "worktree_name": "feat", "project": "app", "database_adapter": "postgresql",
+				"databases": []any{"app_development_feat", rendered}, "database_extra": map[string]any{"test": rendered},
+			}
+			reg := registry.New("")
+			if err := reg.Allocate(entry); err != nil {
+				t.Fatal(err)
+			}
+			if err := runReleaseSingle([]string{root}); err != nil {
+				t.Fatal(err)
+			}
+			if len(server.dropped) != 0 {
+				t.Fatalf("dropped a shared name: %v", server.dropped)
+			}
+		})
+	}
+}
+
+func TestReleaseSingle_NoGitDropsNothing(t *testing.T) {
+	releaseSafetyEnvironment(t)
+	releaseRemoveWorktree = false
+	server := &recordingTestServer{listed: serverFixture}
+	useTestServer(t, server)
+	releaseListWorktrees = func(string) ([]worktree.Registered, error) { return nil, errors.New("git broke") }
+	feat := testDBWorktree(t)
+	reg := registry.New("")
+	if err := reg.Allocate(testDBAllocation(feat, "feat")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runReleaseSingle([]string{feat}); err != nil {
+		t.Fatal(err)
+	}
+	if len(server.dropped) != 0 {
+		t.Fatalf("dropped without knowing the project's worktrees: %v", server.dropped)
 	}
 }

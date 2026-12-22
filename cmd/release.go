@@ -176,7 +176,7 @@ func runReleaseSingleContext(ctx context.Context, args []string) error {
 	// would land in the keep-set, silently blocking their drop.
 	storedPath := registry.GetString(alloc, "worktree")
 	settings := releaseConfigFor(alloc, reg.Allocations())
-	printTestDatabasePlan(os.Stdout, planReleasedTestDatabases(alloc, settings, keptDatabaseNames(reg.Allocations(), map[string]bool{storedPath: true})))
+	printTestDatabasePlan(os.Stdout, planReleasedTestDatabases(alloc, settings, reg.Allocations()))
 
 	if releaseDryRun {
 		fmt.Println("Would release. (dry-run)")
@@ -220,7 +220,7 @@ func runReleaseSingleContext(ctx context.Context, args []string) error {
 	// the new route set. The development DB drop stays opt-in above; test
 	// databases always go.
 	teardownRuntimeState([]registry.Allocation{alloc})
-	reportTestDatabaseDrop(os.Stdout, os.Stderr, dropReleasedTestDatabases(alloc, settings, liveDatabaseNames(reg), false))
+	reportTestDatabaseDrop(os.Stdout, os.Stderr, dropReleasedTestDatabases(alloc, settings, reg.Allocations(), "", false))
 	fmt.Printf("==> Released resources for %s\n", filepath.Base(absPath))
 
 	if len(ports) > 1 {
@@ -310,7 +310,7 @@ func runReleaseBatch(project string, all bool) error {
 				fmt.Printf("    (worktree dir still exists at %s)\n", wt)
 			}
 		}
-		printTestDatabasePlan(os.Stdout, planReleasedTestDatabases(a, releaseConfigFor(a, current), keptDatabaseNames(current, releasingPaths(allocs))))
+		printTestDatabasePlan(os.Stdout, planReleasedTestDatabases(a, releaseConfigFor(a, current), withoutAllocations(current, allocs)))
 	}
 
 	if releaseDryRun {
@@ -424,9 +424,9 @@ func releaseAndTeardown(reg *registry.Registry, allocs []registry.Allocation, dr
 	}
 
 	teardownRuntimeState(allocs)
-	live := liveDatabaseNames(reg)
+	live := reg.Allocations()
 	for i, a := range allocs {
-		reportTestDatabaseDrop(os.Stdout, os.Stderr, dropReleasedTestDatabases(a, settings[i], live, false))
+		reportTestDatabaseDrop(os.Stdout, os.Stderr, dropReleasedTestDatabases(a, settings[i], live, "", false))
 	}
 
 	if removeWT {
