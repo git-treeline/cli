@@ -807,6 +807,9 @@ Controls allocation policy for your machine. Created automatically by `gtl init`
   "router": {
     "port": 3001
   },
+  "test": {
+    "parallel_workers": "auto"
+  },
   "tunnel": {
     "default": "gtl",
     "tunnels": {
@@ -841,6 +844,12 @@ Without this setting, worktrees are created as siblings of the repo (e.g. `../my
 **Tunnel config:** `tunnel.tunnels` stores named tunnel configurations, each with a domain. `tunnel.default` selects which tunnel is used when no `--tunnel` flag is passed. Run `gtl tunnel setup` to add tunnels interactively. Use `gtl tunnel default <name>` to switch the active default. Use `gtl tunnel remove <name>` to delete a tunnel from config (does not affect the Cloudflare tunnel itself). Old configs (`tunnel.name`/`tunnel.domain`) are auto-migrated on first load.
 
 **Editor detection:** `gtl init` auto-detects your editor (Cursor, VS Code, Zed, JetBrains) and stores `editor.name`. The menulet uses this for "Open in Editor" labels. If detection fails, no name is stored — override manually with `gtl config set editor.name cursor`. The `themes` and `colors` maps are per-project or per-branch overrides for the `editor.theme` and `editor.color` settings in `.treeline.yml`.
+
+**Parallel test workers:** `test.parallel_workers` caps how many parallel workers a Rails test run in a worktree uses, so several agents testing at once don't each start one worker per CPU. gtl writes it into each worktree's env file as `PARALLEL_WORKERS` (which Rails' `parallelize` honours over its `workers:` argument) on `gtl setup`, `gtl env sync`, `gtl start` and `gtl restart`. The value is `auto` (the default: a quarter of the logical CPUs, at least 2), a positive number, or `off` (gtl writes nothing and removes a value it wrote). A project that sets `PARALLEL_WORKERS` in its `.treeline.yml` `env:`, or a worktree whose env file has its own `PARALLEL_WORKERS` line, keeps its value. `gtl config get test.parallel_workers` prints the resolved value and its source; `gtl doctor` shows what the current worktree gets.
+
+```bash
+gtl config set test.parallel_workers 6    # or auto, or off
+```
 
 **Port reservations** pin stable ports to specific projects or branches. A project-level key (e.g. `salt`) applies to the main repo. A `project/branch` key (e.g. `salt/staging`) pins a specific branch — useful for long-lived worktrees that need a known port. Branch-specific keys take priority over project-level keys. Reserved ports block the full `port.increment` range and are excluded from the dynamic pool so they never collide.
 

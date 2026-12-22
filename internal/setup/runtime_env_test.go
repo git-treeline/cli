@@ -39,7 +39,9 @@ func TestSyncRuntimeEnvResolvesLinksAndWritesReturnedValues(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	vars, err := SyncRuntimeEnv(worktree, config.LoadUserConfig(filepath.Join(t.TempDir(), "config.json")))
+	uc := config.LoadUserConfig(filepath.Join(t.TempDir(), "config.json"))
+	uc.Set("test.parallel_workers", "off") // this test pins the env template's exact output
+	vars, err := SyncRuntimeEnv(worktree, uc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +96,7 @@ func TestSyncRuntimeEnvRemovesOnlyUnchangedManagedAssignments(t *testing.T) {
 	}
 
 	uc := config.LoadUserConfig(filepath.Join(root, "config.json"))
+	uc.Set("test.parallel_workers", "off") // this test pins the env template's exact output
 	initial := &Setup{WorktreePath: worktree, MainRepo: worktree, ProjectConfig: config.LoadProjectConfig(worktree), Log: io.Discard}
 	if err := initial.writeEnvFile(map[string]string{"MANAGED": "old", "REMOVE": "remove-me", "USER_EDITED": "old"}); err != nil {
 		t.Fatal(err)
@@ -497,6 +500,7 @@ func TestResolveRuntimeEnvRouterTokensMatchSetup(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			uc := config.LoadUserConfig(filepath.Join(root, "config.json"))
 			uc.Set("router.mode", mode)
+			uc.Set("test.parallel_workers", "off") // setup adds the cap when it writes the file, not in buildEnvVars
 			uc.Set("router.domain", "router.test")
 			initial := &Setup{UserConfig: uc, ProjectConfig: config.LoadProjectConfigReadOnly(worktree)}
 			setupEnv, err := initial.buildEnvVars(interpolation.Allocation(maps.Clone(entry)), "")

@@ -879,6 +879,7 @@ func (s *Setup) writeEnvFile(vars map[string]string) error {
 		}
 	}
 
+	addParallelWorkers(vars, s.ProjectConfig, s.UserConfig, worktreeRoot, targetName, filepath.Join(s.WorktreePath, targetName))
 	if err := writeManagedEnvRoot(worktreeRoot, targetName, filepath.Join(s.WorktreePath, targetName), vars); err != nil {
 		return err
 	}

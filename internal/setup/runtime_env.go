@@ -60,6 +60,7 @@ func ResolveRuntimeEnv(worktreePath string, uc *config.UserConfig) (map[string]s
 	if err != nil {
 		return nil, fmt.Errorf("resolving env vars: %w", err)
 	}
+	addParallelWorkersAt(envVars, pc, uc, absPath)
 	return envVars, nil
 }
 

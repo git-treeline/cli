@@ -109,6 +109,9 @@ var envShowCmd = &cobra.Command{
 		for k := range tmpl {
 			managed[k] = struct{}{}
 		}
+		if setup.ParallelWorkersManaged(absPath, pc) {
+			managed[setup.ParallelWorkersKey] = struct{}{}
+		}
 
 		varsMap := make(map[string]string, len(entries))
 		for _, e := range entries {
