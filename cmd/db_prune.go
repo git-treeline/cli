@@ -14,6 +14,7 @@ import (
 	"github.com/git-treeline/cli/internal/config"
 	"github.com/git-treeline/cli/internal/confirm"
 	"github.com/git-treeline/cli/internal/database"
+	"github.com/git-treeline/cli/internal/format"
 	"github.com/git-treeline/cli/internal/registry"
 	"github.com/git-treeline/cli/internal/style"
 	"github.com/git-treeline/cli/internal/worktree"
@@ -41,8 +42,9 @@ var dbPruneCmd = &cobra.Command{
 	Long: `List the test databases on each registered project's server that belong to
 no current worktree. A database is listed only if its name follows the
 project's gtl naming scheme for a worktree's test database (database.name and
-database.extra.test), or is a worker copy of one, and no current worktree or
-allocation owns that worktree name. The main checkout's databases and the
+database.extra.test), or is a worker copy of one (name_N, name-N, or the
+parallel_tests gem's nameN), and no reading of it belongs to a current
+worktree or allocation. The main checkout's databases and the
 template are never listed. A name that could also be the development
 database of a worktree that is gone is listed apart as ambiguous and dropped
 only with --include-ambiguous.
@@ -126,11 +128,11 @@ type orphanProject struct {
 
 // orphanVeto keeps every database whose name starts with prefix off the
 // list, on one server (or on all when server is "*"): the databases of a
-// project that could not be checked.
+// project that could not be checked, and their worker copies.
 type orphanVeto struct{ server, prefix string }
 
 func (v orphanVeto) covers(server, db string) bool {
-	return (v.server == "*" || v.server == server) && v.prefix != "" && (db == v.prefix || strings.HasPrefix(db, v.prefix+"_") || strings.HasPrefix(db, v.prefix+"-"))
+	return (v.server == "*" || v.server == server) && v.prefix != "" && (format.IsWorkerCopyOf(db, v.prefix) || strings.HasPrefix(db, v.prefix+"_") || strings.HasPrefix(db, v.prefix+"-"))
 }
 
 var errUnknownProject = errors.New("unknown project")
