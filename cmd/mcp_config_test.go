@@ -34,7 +34,7 @@ func TestMcpConfigOutputContent(t *testing.T) {
 		t.Fatalf("mcp-config failed: %v", runErr)
 	}
 
-	for _, want := range []string{"mcpServers", "Cursor", "Claude Code", "Tools provided"} {
+	for _, want := range []string{"mcpServers", "Cursor", "Claude Code", "Tools provided", "Instructions:", "git-treeline (gtl) manages this worktree"} {
 		if !strings.Contains(output, want) {
 			t.Errorf("output missing %q", want)
 		}

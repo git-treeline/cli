@@ -15,6 +15,7 @@ func NewServer(version string) *mcpserver.MCPServer {
 		version,
 		mcpserver.WithToolCapabilities(true),
 		mcpserver.WithResourceCapabilities(true, false),
+		mcpserver.WithInstructions(Instructions),
 	)
 
 	registerTools(s)
