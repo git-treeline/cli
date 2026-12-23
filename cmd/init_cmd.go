@@ -23,11 +23,14 @@ import (
 var initProject string
 var initTemplateDB string
 var initSkipAgentConfig bool
+var initRefreshAgentContext bool
 
 func init() {
 	initCmd.Flags().StringVar(&initProject, "project", "", "Project name")
 	initCmd.Flags().StringVar(&initTemplateDB, "template-db", "", "Template database name for cloning")
 	initCmd.Flags().BoolVar(&initSkipAgentConfig, "skip-agent-config", false, "Skip generating agent context files")
+	initCmd.Flags().BoolVar(&initRefreshAgentContext, "refresh-agent-context", false, "Rewrite only gtl's section in AGENTS.md or CLAUDE.md, in a repo that already has .treeline.yml")
+	initCmd.MarkFlagsMutuallyExclusive("skip-agent-config", "refresh-agent-context")
 	rootCmd.AddCommand(initCmd)
 }
 
@@ -44,6 +47,9 @@ var initCmd = &cobra.Command{
 			return err
 		}
 		path := filepath.Join(worktreeRoot, config.ProjectConfigFile)
+		if initRefreshAgentContext {
+			return refreshAgentContext(cmd, worktreeRoot, path)
+		}
 		if _, err := os.Stat(path); err == nil {
 			return cliErr(cmd, &CliError{
 				Message: ".treeline.yml already exists.",
@@ -163,6 +169,39 @@ var initCmd = &cobra.Command{
 		openInEditor(path)
 		return nil
 	},
+}
+
+// refreshAgentContext rewrites gtl's agent section and writes nothing else:
+// no .treeline.yml, no user config, no hook.
+func refreshAgentContext(cmd *cobra.Command, worktreeRoot, configPath string) error {
+	if _, err := os.Stat(configPath); err != nil {
+		return cliErr(cmd, &CliError{
+			Message: "No .treeline.yml here.",
+			Hint:    "Run 'gtl init' to set the project up; it writes the agent section too.",
+		})
+	}
+	pc := config.LoadProjectConfigReadOnly(worktreeRoot)
+	if err := pc.LoadError(); err != nil {
+		return err
+	}
+	det := detect.Detect(worktreeRoot)
+	det.EnvFile = pc.EnvFileTarget()
+	path, outcome, err := templates.RefreshAgentContext(worktreeRoot, det)
+	if err != nil {
+		return fmt.Errorf("refreshing agent context: %w", err)
+	}
+	switch outcome {
+	case templates.RefreshUnchanged:
+		fmt.Printf("Agent context in %s is current; nothing to change.\n", path)
+	case templates.RefreshNewer:
+		fmt.Printf("Agent context in %s was written by a newer gtl; left as is.\n", path)
+	case templates.RefreshLegacyKept:
+		fmt.Println(style.Actionf("Agent context added to %s", path))
+		fmt.Println(style.Warnf("The old unmarked '## Git Treeline' section in %s was edited, so gtl left it. Delete it by hand.", path))
+	default:
+		fmt.Println(style.Actionf("Agent context written to %s", path))
+	}
+	return nil
 }
 
 func splitLines(s string) []string {

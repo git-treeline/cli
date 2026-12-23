@@ -92,6 +92,9 @@ var doctorCmd = &cobra.Command{
 			return nil
 		}
 		doctorConfig(pc, det, absPath)
+		if pc.Exists() {
+			doctorAgentContext(absPath)
+		}
 		doctorProjectDrift(absPath)
 		doctorAllocation(absPath)
 		doctorTestWorkers(absPath, pc, config.LoadUserConfig(""))
@@ -150,6 +153,9 @@ func doctorJSONOutput(pc *config.ProjectConfig, det *detect.Result, absPath stri
 		cfgInfo["treeline_yml"] = "missing"
 	}
 	project["config"] = cfgInfo
+	if pc.Exists() {
+		project["agent_context"] = agentContextJSON(absPath)
+	}
 
 	if drift != nil {
 		project["project_drift"] = drift
@@ -272,6 +278,63 @@ func doctorConfig(pc *config.ProjectConfig, det *detect.Result, absPath string) 
 			}
 		}
 	}
+}
+
+// agentContextReport is doctor's view of gtl's section in AGENTS.md or
+// CLAUDE.md. It only reads; auto-fix never writes the file.
+type agentContextReport struct {
+	status templates.AgentContextStatus
+	file   string // base name, "" for none
+	detail string
+	fix    string
+}
+
+func inspectAgentContext(absPath string) agentContextReport {
+	status, err := templates.InspectAgentContext(absPath)
+	r := agentContextReport{status: status}
+	if status.File != "" {
+		r.file = filepath.Base(status.File)
+	}
+	switch {
+	case err != nil:
+		r.detail = "could not read: " + err.Error()
+	case status.State == templates.AgentContextCurrent:
+		r.detail = fmt.Sprintf("ok (%s, v%d)", r.file, status.Version)
+	case status.State == templates.AgentContextStale:
+		r.detail = fmt.Sprintf("%s has v%d of gtl's section; current is v%d", r.file, status.Version, templates.AgentContextVersion)
+		r.fix = templates.RefreshAgentContextCommand + " (rewrites only that section)"
+	case status.State == templates.AgentContextLegacy:
+		r.detail = fmt.Sprintf("%s has an unmarked ## Git Treeline section from before gtl marked its section", r.file)
+		r.fix = templates.RefreshAgentContextCommand + " (replaces it, or adds a marked one beside it)"
+	default:
+		r.detail = "none in AGENTS.md or CLAUDE.md (fine: gtl mcp carries the lifecycle rules)"
+	}
+	return r
+}
+
+func doctorAgentContext(absPath string) {
+	r := inspectAgentContext(absPath)
+	if r.fix == "" {
+		doctorLine("Agent context", r.detail)
+		return
+	}
+	doctorLine("Agent context", "⚠ "+r.detail)
+	fmt.Printf("  fix: %s\n", r.fix)
+}
+
+func agentContextJSON(absPath string) map[string]any {
+	r := inspectAgentContext(absPath)
+	out := map[string]any{"state": string(r.status.State), "detail": r.detail}
+	if r.file != "" {
+		out["file"] = r.file
+	}
+	if r.status.Version > 0 {
+		out["version"] = r.status.Version
+	}
+	if r.fix != "" {
+		out["fix"] = r.fix
+	}
+	return out
 }
 
 func doctorPortConfig() {

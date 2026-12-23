@@ -52,6 +52,8 @@ development environments.`,
 		fmt.Println()
 		fmt.Printf("Tools provided: %s\n", strings.Join(mcpToolNames(), ", "))
 		fmt.Println("Resources:      gtl://allocations, gtl://config/user")
+		fmt.Println("Instructions:   lifecycle rules for agents, sent when the server starts:")
+		fmt.Printf("                %s\n", strings.SplitN(gtlmcp.Instructions, "\n", 2)[0])
 
 		return nil
 	},

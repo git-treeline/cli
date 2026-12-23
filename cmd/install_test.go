@@ -21,10 +21,10 @@ import (
 
 func isolateInitGlobals(t *testing.T) {
 	t.Helper()
-	project, templateDB, skipAgent := initProject, initTemplateDB, initSkipAgentConfig
-	initProject, initTemplateDB, initSkipAgentConfig = "", "", false
+	project, templateDB, skipAgent, refresh := initProject, initTemplateDB, initSkipAgentConfig, initRefreshAgentContext
+	initProject, initTemplateDB, initSkipAgentConfig, initRefreshAgentContext = "", "", false, false
 	t.Cleanup(func() {
-		initProject, initTemplateDB, initSkipAgentConfig = project, templateDB, skipAgent
+		initProject, initTemplateDB, initSkipAgentConfig, initRefreshAgentContext = project, templateDB, skipAgent, refresh
 	})
 }
 
