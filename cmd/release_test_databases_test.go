@@ -395,3 +395,60 @@ func TestReleaseSingle_NoGitDropsNothing(t *testing.T) {
 		t.Fatalf("dropped without knowing the project's worktrees: %v", server.dropped)
 	}
 }
+
+// Finding (live, 0.63.0): release drops parallel_tests copies (<test><n>) of
+// the worktree's own test database, but never one that is also a living
+// worktree's own name: swift-ridge2's database is not swift-ridge's copy.
+func TestReleaseSingle_ParallelTestsCopies(t *testing.T) {
+	const cfg = "project: wildlife_platform\ndatabase:\n  adapter: postgresql\n  template: wildlife_platform_development\n  name: \"{template}_{worktree}\"\n  extra:\n    test: \"{project}_test_{worktree}\"\n"
+	listed := []string{
+		"wildlife_platform_test", "wildlife_platform_test2", "wildlife_platform_development_swift_ridge",
+		"wildlife_platform_test_swift_ridge", "wildlife_platform_test_swift_ridge3", "wildlife_platform_test_swift_ridge4",
+		"wildlife_platform_test_swift_ridge2", "wildlife_platform_test_swift_ridge1",
+	}
+	for name, c := range map[string]struct {
+		linked []worktree.Registered
+		want   []string
+	}{
+		"swift-ridge2 lives": {
+			linked: []worktree.Registered{{ID: "swift-ridge2", Path: "/fixture/swift-ridge2"}},
+			want:   []string{"wildlife_platform_test_swift_ridge", "wildlife_platform_test_swift_ridge3", "wildlife_platform_test_swift_ridge4"},
+		},
+		"alone": {
+			want: []string{"wildlife_platform_test_swift_ridge", "wildlife_platform_test_swift_ridge2", "wildlife_platform_test_swift_ridge3", "wildlife_platform_test_swift_ridge4"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			releaseSafetyEnvironment(t)
+			releaseRemoveWorktree = false
+			server := &recordingTestServer{listed: listed}
+			useTestServer(t, server)
+			useGit(t, "/fixture/wildlife_platform", c.linked...)
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, config.ProjectConfigFile), []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			entry := registry.Allocation{
+				"worktree": root, "worktree_name": "swift-ridge", "project": "wildlife_platform", "database_adapter": "postgresql",
+				"database":       "wildlife_platform_development_swift_ridge",
+				"databases":      []any{"wildlife_platform_development_swift_ridge", "wildlife_platform_test_swift_ridge"},
+				"database_extra": map[string]any{"test": "wildlife_platform_test_swift_ridge"},
+			}
+			reg := registry.New("")
+			if err := reg.Allocate(entry); err != nil {
+				t.Fatal(err)
+			}
+			_ = captureStderr(t, func() {
+				if err := runReleaseSingle([]string{root}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if !slices.Equal(server.dropped, c.want) {
+				t.Fatalf("dropped %v, want %v", server.dropped, c.want)
+			}
+		})
+	}
+}

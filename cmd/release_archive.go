@@ -509,8 +509,8 @@ var archiveTestDatabaseServer = func(ctx context.Context, connArgs []string) for
 }
 
 // dropTestDatabases drops what the archive's database step leaves of the
-// row's test databases: their hyphenated worker copies (`<test>-<n>`), which
-// the step's shard match does not cover. Like that step it never prompts;
+// row's test databases: their hyphenated and parallel_tests worker copies
+// (`<test>-<n>`, `<test><n>`), which the step's shard match does not cover. Like that step it never prompts;
 // unlike it, it never forces. The folder is gone, so SQLite files went with it.
 func (a *archive) dropTestDatabases(ctx context.Context, settings *config.ProjectConfig, rows []registry.Allocation) []format.DropFailure {
 	row := format.Allocation(a.row)

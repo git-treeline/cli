@@ -28,6 +28,13 @@ func TestIsWorkerCopyOf(t *testing.T) {
 		{"app_feat_testing", "app_feat_test", false},
 		{"app_feat_tes", "app_feat_test", false},
 		{"app_feat_test", "", false},
+		// parallel_tests: TEST_ENV_NUMBER appended, empty for the first worker.
+		{"app_feat_test2", "app_feat_test", true},
+		{"app_feat_test17", "app_feat_test", true},
+		{"app_feat_test1", "app_feat_test", false},
+		{"app_feat_test0", "app_feat_test", false},
+		{"app_feat_test02", "app_feat_test", false},
+		{"app_feat_test2x", "app_feat_test", false},
 	}
 	for _, c := range cases {
 		if got := IsWorkerCopyOf(c.db, c.name); got != c.want {

@@ -283,3 +283,45 @@ func TestDoctorTestDatabases_QuietWhenNothingAnswered(t *testing.T) {
 		t.Fatalf("doctor printed %q", out)
 	}
 }
+
+const wildlifeYML = "project: wildlife_platform\ndatabase:\n  adapter: postgresql\n  template: wildlife_platform_development\n  name: \"{template}_{worktree}\"\n  extra:\n    test: \"{project}_test_{worktree}\"\n"
+
+// Finding (live, 0.63.0): the parallel_tests gem names worker copies
+// <test><n> with no separator. Prune listed twelve copies of living
+// worktrees' test databases as orphans of unowned slugs like trunk_develop2.
+func TestScanOrphanTestDatabases_ParallelTestsCopiesOfLiveWorktrees(t *testing.T) {
+	parent := t.TempDir()
+	main := filepath.Join(parent, "wildlife_platform")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(main, config.ProjectConfigFile), []byte(wildlifeYML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var registered []worktree.Registered
+	for _, name := range []string{"trunk-develop", "lush-orchard-8f94", "swift-ridge", "swift-ridge2"} {
+		registered = append(registered, worktree.Registered{ID: name, Path: filepath.Join(parent, name)})
+	}
+	var listed []string
+	for _, slug := range []string{"trunk_develop", "lush_orchard_8f94", "swift_ridge", "swift_ridge2", "old_thing"} {
+		listed = append(listed, "wildlife_platform_test_"+slug)
+		if slug != "old_thing" {
+			for _, n := range []string{"2", "3", "4"} {
+				listed = append(listed, "wildlife_platform_test_"+slug+n)
+			}
+		}
+	}
+	listed = append(listed, "wildlife_platform_test_old_thing2", "wildlife_platform_test", "wildlife_platform_test2", "wildlife_platform_test3", "wildlife_platform_test4", "wildlife_platform_development")
+	server := &fakeOrphanServer{listed: listed}
+	deps := orphanDeps{
+		detectMainRepo: func(string) string { return main },
+		listWorktrees:  func(string) ([]worktree.Registered, error) { return registered, nil },
+		openServer:     func([]string) (orphanServer, error) { return server, nil },
+	}
+	allocs := []registry.Allocation{{"worktree": main, "project": "wildlife_platform", "main_worktree": true}}
+	scan := mustScan(t, deps, allocs, "")
+	want := []string{"wildlife_platform_test_old_thing", "wildlife_platform_test_old_thing2"}
+	if got := names(scan.Orphans); !slices.Equal(got, want) || len(scan.Ambiguous) != 0 {
+		t.Fatalf("orphans %v ambiguous %v, want orphans %v (unchecked %v)", got, names(scan.Ambiguous), want, scan.Unchecked)
+	}
+}

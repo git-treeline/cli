@@ -146,3 +146,85 @@ func TestTestDatabaseScheme_RefusesWithoutDeclaredTestDatabase(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+const wildlifeConfig = "project: wildlife_platform\ndatabase:\n  adapter: postgresql\n  template: wildlife_platform_development\n  name: \"{template}_{worktree}\"\n  extra:\n    test: \"{project}_test_{worktree}\"\n"
+
+// Finding (live, 0.63.0): the parallel_tests gem names worker copies by
+// appending TEST_ENV_NUMBER with no separator, so trunk-develop's copy
+// wildlife_platform_test_trunk_develop2 was read as the test database of an
+// unowned worktree trunk_develop2 and listed as an orphan.
+func TestTestDatabaseScheme_ParallelTestsCopies(t *testing.T) {
+	s, err := NewTestDatabaseScheme(schemeConfig(t, wildlifeConfig), "wildlife_platform")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned := map[string]bool{"trunk_develop": true, "lush_orchard_8f94": true, "swift_ridge": true, "swift_ridge2": true}
+	cases := map[string]Verdict{
+		"wildlife_platform_test_trunk_develop":      NotCandidate,
+		"wildlife_platform_test_trunk_develop2":     NotCandidate,
+		"wildlife_platform_test_trunk_develop4":     NotCandidate,
+		"wildlife_platform_test_lush_orchard_8f94":  NotCandidate,
+		"wildlife_platform_test_lush_orchard_8f942": NotCandidate,
+		"wildlife_platform_test_swift_ridge2":       NotCandidate,
+		"wildlife_platform_test_swift_ridge23":      NotCandidate,
+		"wildlife_platform_test":                    NotCandidate,
+		"wildlife_platform_test2":                   NotCandidate,
+		"wildlife_platform_test_wildlife_platform2": NotCandidate,
+		// A gone worktree's test database and its copies.
+		"wildlife_platform_test_old_thing":   Orphan,
+		"wildlife_platform_test_old_thing2":  Orphan,
+		"wildlife_platform_test_old_thing_3": Orphan,
+		// parallel_tests numbers from 2: old_thing1 is its own worktree's.
+		"wildlife_platform_test_trunk_develop1": Orphan,
+	}
+	for db, want := range cases {
+		if got := s.Classify(db, owned, nil); got != want {
+			t.Errorf("Classify(%q) = %v, want %v", db, got, want)
+		}
+	}
+	// A copy of an orphan is listed under a literal-suffix scheme too.
+	b, err := NewTestDatabaseScheme(schemeConfig(t, bonnieConfig), "bonnie-rails")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Classify("bonnie_development_old_test2", nil, nil); got != Ambiguous {
+		t.Errorf("Classify(bonnie_development_old_test2) = %v, want Ambiguous", got)
+	}
+	for _, db := range []string{"bonnie_development_test2", "bonnie_test3", "bonnie_development_live_test2"} {
+		if got := b.Classify(db, map[string]bool{"live": true}, nil); got != NotCandidate {
+			t.Errorf("Classify(%q) = %v, want NotCandidate", db, got)
+		}
+	}
+}
+
+func TestTestDatabaseScheme_ReleaseGuardParallelTestsCopies(t *testing.T) {
+	s, err := NewTestDatabaseScheme(schemeConfig(t, wildlifeConfig), "wildlife_platform")
+	if err != nil {
+		t.Fatal(err)
+	}
+	both := map[string]bool{"swift_ridge": true, "swift_ridge2": true}
+	g := s.ReleaseGuard("swift_ridge", "wildlife_platform_development_swift_ridge", both)
+	for target, refuse := range map[string]bool{
+		"wildlife_platform_test_swift_ridge":   false,
+		"wildlife_platform_test_swift_ridge3":  false,
+		"wildlife_platform_test_swift_ridge2":  true, // living swift-ridge2's own
+		"wildlife_platform_test_swift_ridge22": true, // and its copy
+	} {
+		if got := g.RefuseTarget(target) != ""; got != refuse {
+			t.Errorf("releasing swift-ridge: RefuseTarget(%q) refused=%v, want %v", target, got, refuse)
+		}
+	}
+	// Without swift-ridge2 the copy is swift-ridge's to drop.
+	alone := s.ReleaseGuard("swift_ridge", "wildlife_platform_development_swift_ridge", map[string]bool{"swift_ridge": true})
+	if reason := alone.RefuseTarget("wildlife_platform_test_swift_ridge2"); reason != "" {
+		t.Errorf("copy refused without a swift-ridge2 worktree: %s", reason)
+	}
+	// Releasing swift-ridge2 still drops its own exact name.
+	own := s.ReleaseGuard("swift_ridge2", "wildlife_platform_development_swift_ridge2", both)
+	if reason := own.RefuseTarget("wildlife_platform_test_swift_ridge2"); reason != "" {
+		t.Errorf("own test database refused: %s", reason)
+	}
+	if own.RefuseTarget("wildlife_platform_test_swift_ridge") == "" {
+		t.Error("releasing swift-ridge2 would drop swift-ridge's database")
+	}
+}

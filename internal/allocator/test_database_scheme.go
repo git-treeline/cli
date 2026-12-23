@@ -110,12 +110,22 @@ func schemeRegexp(pattern string) *regexp.Regexp {
 
 var workerSuffixRe = regexp.MustCompile(`[_-][0-9]+$`)
 
-// forms are db itself and, when it ends in a worker suffix, its base.
+// forms are db itself and every base it may be a worker copy of: without a
+// separated worker suffix (_<n>, -<n>), and without each trailing run of
+// digits parallel_tests may have appended (<n> >= 2, no separator). A name
+// like x_8f942 reads as x_8f942 itself and as a copy of x_8f94, x_8f9 and
+// x_8f; callers keep a database when any of its readings is owned.
 func forms(db string) []string {
+	out := []string{db}
 	if base := workerSuffixRe.ReplaceAllString(db, ""); base != db {
-		return []string{db, base}
+		out = append(out, base)
 	}
-	return []string{db}
+	for i := len(db) - 1; i > 0 && db[i] >= '0' && db[i] <= '9'; i-- {
+		if base := db[:i]; format.IsParallelTestsSuffix(db[i:]) && !strings.HasSuffix(base, "_") && !strings.HasSuffix(base, "-") {
+			out = append(out, base)
+		}
+	}
+	return out
 }
 
 func readings(patterns []*regexp.Regexp, names []string) []string {
@@ -235,10 +245,24 @@ func (g ReleaseGuard) RefuseName(name string) string {
 	return ""
 }
 
-// RefuseTarget implements format.TestDropGuard.
+// RefuseTarget implements format.TestDropGuard. A worker copy is refused
+// when it also reads as the test database (or a copy of one) of another
+// worktree that exists, or of the main checkout: x_swift_ridge2 is a copy of
+// swift-ridge's x_swift_ridge, but also worktree swift-ridge2's own name.
 func (g ReleaseGuard) RefuseTarget(db string) string {
 	if g.scheme.OwnedDevDatabase(db, g.owned) {
 		return "its name is also another worktree's development database name"
+	}
+	if g.scheme.isProtected(db, nil) {
+		return "its name is also one of the main checkout's databases"
+	}
+	if g.scheme.OwnTestName(db, g.slug, g.primary) {
+		return ""
+	}
+	for _, slug := range g.scheme.Slugs(db) {
+		if slug != g.slug && (g.owned[slug] || g.scheme.reserved[slug]) {
+			return "its name is also another worktree's test database name"
+		}
 	}
 	return ""
 }
