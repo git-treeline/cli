@@ -248,7 +248,7 @@ Shows the routing URLs for the current worktree — one per allocated port. When
 gtl doctor
 ```
 
-Checks config, allocation, runtime, and diagnostics in one view — whether `.treeline.yml` exists, env file is on disk, ports are allocated and listening, supervisor is running, and framework-specific guidance.
+Checks config, allocation, runtime, and diagnostics in one view — whether `.treeline.yml` exists, env file is on disk, gtl's agent section in `AGENTS.md`/`CLAUDE.md` is current, ports are allocated and listening, supervisor is running, and framework-specific guidance.
 
 ### 11. Check what's allocated
 
@@ -582,6 +582,8 @@ git-treeline speaks [MCP](https://modelcontextprotocol.io/) natively. Add this t
 **Claude Code**: `claude mcp add gtl -- gtl mcp`
 
 Once configured, agents can query allocations (`status`, `port`, `list`), check project health (`doctor`), read config values (`config_get`), get database names (`db_name`), and control the supervised dev server (`start`, `stop`, `restart`) — all as structured JSON without parsing CLI output.
+
+The server also sends agents gtl's lifecycle rules when it starts (the MCP `instructions` field): discover ports and env instead of guessing, only stop or restart a server you started, never create or drop databases by hand (`gtl db reset` rebuilds one), leave `PARALLEL_WORKERS` and the other env lines gtl manages alone, release with `gtl release` rather than `git worktree remove` or `rm -rf`, and run `gtl doctor` first when something looks wrong. The rules ship with the binary, so they always match the gtl that acts on them. `gtl mcp-config` prints their first line.
 
 ### 20. Diagnose and recover worktrees in the dashboard
 
@@ -1043,9 +1045,17 @@ Git Treeline is designed to support AI coding agents that work in worktrees. Any
 
 ### Agent context generation
 
-`gtl init` writes a treeline section to `AGENTS.md` (created if it doesn't exist, appended otherwise). If `CLAUDE.md` exists but `AGENTS.md` doesn't, it appends there instead. The section tells agents to use `gtl port` for port discovery and lists the allocated env vars.
+`gtl init` (and `gtl clone` when it writes `.treeline.yml`) writes a short `## Git Treeline` section to `AGENTS.md` (created if it doesn't exist, appended otherwise). If `CLAUDE.md` exists but `AGENTS.md` doesn't, it appends there instead. The section tells agents to use `gtl port` for port discovery, lists the allocated env vars, and points at the MCP server, which carries the lifecycle rules. Nothing else writes it — not `gtl setup`, not `gtl new`.
 
 `AGENTS.md` is read by Cursor, Claude Code, and Codex — one file covers all three. Use `--skip-agent-config` to opt out.
+
+The section sits between `<!-- gtl:agent-context v<N> -->` and `<!-- /gtl:agent-context -->`, where `<N>` is the template's version. `gtl doctor` reports it as `current`, `stale` (an older version), `legacy` (an unmarked section written before markers) or `none` (fine: the MCP server carries the rules). To bring it up to date:
+
+```bash
+gtl init --refresh-agent-context
+```
+
+This runs in a repo that already has `.treeline.yml` and rewrites only gtl's section: the bytes between the markers, or a legacy section that is exactly what an older gtl wrote. It writes nothing else. A legacy section you have edited is left alone: a marked section is added beside it and gtl tells you to delete the old text by hand.
 
 Agents can query the port programmatically:
 
@@ -1065,6 +1075,8 @@ gtl setup .
 # On worktree teardown
 gtl release . --drop-db
 ```
+
+Every release drops the worktree's test databases, with or without `--drop-db`; `--drop-db` also drops its development database.
 
 ### Programmatic access
 
@@ -1093,7 +1105,7 @@ gtl db name --json         # {"database": "myapp_feature_xyz"}
 | Command | Flags | Description |
 |---|---|---|
 | `gtl install` | | Set up git-treeline for this project and machine (config, hook, setup, optional HTTPS) |
-| `gtl init` | `--project` `--template-db` `--skip-agent-config` | Generate `.treeline.yml` (auto-detects framework, writes `AGENTS.md` section) |
+| `gtl init` | `--project` `--template-db` `--skip-agent-config` `--refresh-agent-context` | Generate `.treeline.yml` (auto-detects framework, writes `AGENTS.md` section); `--refresh-agent-context` rewrites only gtl's agent section in an existing project |
 | `gtl new <branch>` | `--base` `--path` `--start` `--open` `--no-setup` `--allocate-only` `--strict` `--dry-run` `--force`/`-f` | Create worktree + allocate + setup in one step; `--allocate-only` requires a fresh destination and defers environment/provisioning to `gtl setup --complete-allocation <generation>` |
 | `gtl claim <branch>` | `--path` `--no-setup` | Fetch a branch and ensure a worktree exists at its latest commit — adopts (never creates) the branch and fast-forwards; idempotent, prints only the worktree path to stdout |
 | `gtl review <PR#>` | `--path` `--start` `--open` `--no-setup` | Check out a GitHub PR into a worktree with full setup (requires `gh`) |
