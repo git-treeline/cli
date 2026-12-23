@@ -27,9 +27,9 @@ func IsTestExtraKey(key string) bool {
 
 // IsWorkerCopyOf reports whether db is name itself or one of its parallel
 // test worker copies: name_<n> (Rails 8.1), name-<n> (Rails 7.2, 8.0), or
-// name<n> with n from 2 up (the parallel_tests gem appends TEST_ENV_NUMBER,
-// which is empty for the first worker). It is the exact pattern
-// ^name([_-]\d+|[1-9]\d*)?$ minus name1, never a prefix match.
+// name<n> (the parallel_tests gem appends TEST_ENV_NUMBER: empty for the
+// first worker, or 1 with --first-is-1). It is the exact pattern
+// ^name([_-]\d+|[1-9]\d*)?$, never a prefix match.
 func IsWorkerCopyOf(db, name string) bool {
 	if name == "" {
 		return false
@@ -51,9 +51,9 @@ func IsWorkerCopyOf(db, name string) bool {
 }
 
 // IsParallelTestsSuffix reports whether suffix is a TEST_ENV_NUMBER the
-// parallel_tests gem appends to a database name with no separator: 2, 3, …
+// parallel_tests gem appends to a database name with no separator: 1, 2, …
 func IsParallelTestsSuffix(suffix string) bool {
-	return suffix != "" && suffix[0] != '0' && suffix != "1" && allDigits(suffix)
+	return suffix != "" && suffix[0] != '0' && allDigits(suffix)
 }
 
 func allDigits(s string) bool {

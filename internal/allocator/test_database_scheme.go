@@ -112,7 +112,7 @@ var workerSuffixRe = regexp.MustCompile(`[_-][0-9]+$`)
 
 // forms are db itself and every base it may be a worker copy of: without a
 // separated worker suffix (_<n>, -<n>), and without each trailing run of
-// digits parallel_tests may have appended (<n> >= 2, no separator). A name
+// digits parallel_tests may have appended (<n> >= 1, no separator). A name
 // like x_8f942 reads as x_8f942 itself and as a copy of x_8f94, x_8f9 and
 // x_8f; callers keep a database when any of its readings is owned.
 func forms(db string) []string {

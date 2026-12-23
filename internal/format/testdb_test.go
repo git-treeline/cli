@@ -31,7 +31,7 @@ func TestIsWorkerCopyOf(t *testing.T) {
 		// parallel_tests: TEST_ENV_NUMBER appended, empty for the first worker.
 		{"app_feat_test2", "app_feat_test", true},
 		{"app_feat_test17", "app_feat_test", true},
-		{"app_feat_test1", "app_feat_test", false},
+		{"app_feat_test1", "app_feat_test", true}, // --first-is-1
 		{"app_feat_test0", "app_feat_test", false},
 		{"app_feat_test02", "app_feat_test", false},
 		{"app_feat_test2x", "app_feat_test", false},

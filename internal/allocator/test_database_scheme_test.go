@@ -174,8 +174,10 @@ func TestTestDatabaseScheme_ParallelTestsCopies(t *testing.T) {
 		"wildlife_platform_test_old_thing":   Orphan,
 		"wildlife_platform_test_old_thing2":  Orphan,
 		"wildlife_platform_test_old_thing_3": Orphan,
-		// parallel_tests numbers from 2: old_thing1 is its own worktree's.
-		"wildlife_platform_test_trunk_develop1": Orphan,
+		// --first-is-1 copies are kept too; 0 and leading zeros are not copies.
+		"wildlife_platform_test_trunk_develop1":  NotCandidate,
+		"wildlife_platform_test_trunk_develop0":  Orphan,
+		"wildlife_platform_test_trunk_develop02": Orphan,
 	}
 	for db, want := range cases {
 		if got := s.Classify(db, owned, nil); got != want {

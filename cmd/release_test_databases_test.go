@@ -404,7 +404,7 @@ func TestReleaseSingle_ParallelTestsCopies(t *testing.T) {
 	listed := []string{
 		"wildlife_platform_test", "wildlife_platform_test2", "wildlife_platform_development_swift_ridge",
 		"wildlife_platform_test_swift_ridge", "wildlife_platform_test_swift_ridge3", "wildlife_platform_test_swift_ridge4",
-		"wildlife_platform_test_swift_ridge2", "wildlife_platform_test_swift_ridge1",
+		"wildlife_platform_test_swift_ridge2", "wildlife_platform_test_swift_ridge1", "wildlife_platform_test_swift_ridge0",
 	}
 	for name, c := range map[string]struct {
 		linked []worktree.Registered
@@ -412,10 +412,10 @@ func TestReleaseSingle_ParallelTestsCopies(t *testing.T) {
 	}{
 		"swift-ridge2 lives": {
 			linked: []worktree.Registered{{ID: "swift-ridge2", Path: "/fixture/swift-ridge2"}},
-			want:   []string{"wildlife_platform_test_swift_ridge", "wildlife_platform_test_swift_ridge3", "wildlife_platform_test_swift_ridge4"},
+			want:   []string{"wildlife_platform_test_swift_ridge", "wildlife_platform_test_swift_ridge1", "wildlife_platform_test_swift_ridge3", "wildlife_platform_test_swift_ridge4"},
 		},
 		"alone": {
-			want: []string{"wildlife_platform_test_swift_ridge", "wildlife_platform_test_swift_ridge2", "wildlife_platform_test_swift_ridge3", "wildlife_platform_test_swift_ridge4"},
+			want: []string{"wildlife_platform_test_swift_ridge", "wildlife_platform_test_swift_ridge1", "wildlife_platform_test_swift_ridge2", "wildlife_platform_test_swift_ridge3", "wildlife_platform_test_swift_ridge4"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
