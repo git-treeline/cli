@@ -108,7 +108,7 @@ func Serve(port int) error {
 	if err != nil {
 		return err
 	}
-	target := fmt.Sprintf("https+insecure://localhost:%d", port)
+	target := fmt.Sprintf("http://localhost:%d", port)
 	stdout, stderr, runErr := runCmd(tsPath, "serve", "--bg", target)
 
 	combined := string(stdout) + string(stderr)
