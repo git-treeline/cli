@@ -271,7 +271,7 @@ func TestServe_Success(t *testing.T) {
 	if err := Serve(3010); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(gotArgs) != 4 || gotArgs[3] != "https+insecure://localhost:3010" {
+	if len(gotArgs) != 4 || gotArgs[3] != "http://localhost:3010" {
 		t.Errorf("unexpected args: %v", gotArgs)
 	}
 }
