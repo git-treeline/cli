@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.63.2]
+
 - **`gtl share --tailscale` works for apps served over plain HTTP.** gtl told Tailscale Serve the app spoke TLS (`https+insecure://localhost:<port>`), so every request to the share URL returned 502 while gtl reported success. It now proxies to `http://localhost:<port>`, as the Cloudflare share does.
 
 ## [0.63.1]
